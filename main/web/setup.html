@@ -185,6 +185,7 @@ function syncPlugsFromDom() { /* inputs update the model on input; nothing else 
 function resultsBox() {
   if (!st.results) return null;
   var r = st.results, box = h("div", { class: "results", role: "status" });
+  if (r.wifi && r.wifi.tested) box.appendChild(h("div", { class: r.wifi.ok ? "ok" : "bad", text: (r.wifi.ok ? "✓ " : "✗ ") + "Wi-Fi: " + r.wifi.msg }));
   if (r.error) box.appendChild(h("div", { class: "bad", text: "✗ " + r.error }));
   (r.plugs || []).forEach(function (p, i) {
     var name = (st.plugs[i] && st.plugs[i].name) || ("Pistorasia " + (i + 1));
@@ -319,21 +320,34 @@ function keepFormValues(b) {
 function doTest() {
   var b = gather();
   var e = clientCheck(b);
-  delete e.ssid; delete e.pass;   /* the test does not need the Wi-Fi fields */
+  if (!st.ap) { delete e.ssid; delete e.pass; }   /* STA mode: the cloud test does not need the Wi-Fi fields */
   if (Object.keys(e).length) { st.errors = e; st.results = null; keepFormValues(b); render(); return; }
-  st.errors = {}; st.general = ""; st.results = null; st.testBusy = true; keepFormValues(b); var typedKey = b.key; render();
-  document.getElementById("key").value = typedKey;
-  document.getElementById("wifiPass").value = b.pass;
-  api("POST", "/api/test", { host: b.host, key: b.key, plugs: b.plugs }).then(function (r) {
-    st.testBusy = false;
-    if (r.status === 403) { pinNeeded(r.j); return; }
+  st.errors = {}; st.general = ""; st.results = null; st.testBusy = true; keepFormValues(b); render();
+  var body = { host: b.host, key: b.key, plugs: b.plugs };
+  if (st.ap) { body.ssid = b.ssid; body.pass = b.pass; }
+  api("POST", "/api/test", body).then(function (r) {
+    if (r.status === 403) { st.testBusy = false; pinNeeded(r.j); return; }
     var j = r.j || {};
+    if (r.status === 200 && j.running) { pollTest(0); return; }
+    st.testBusy = false;
     if (r.status !== 200 && !j.error) j = { ok: false, error: "Testi epäonnistui", plugs: [] };
-    else j.error = friendly(j.error);
-    st.results = j; render();
-    document.getElementById("key").value = typedKey; document.getElementById("wifiPass").value = b.pass;
+    st.results = fixResult(j); render();
   }).catch(function () { st.testBusy = false; netFail(); });
 }
+/* The test runs on the panel as a job. In setup mode the panel may change Wi-Fi channel while it
+   joins the router, so the phone can lose the connection briefly: network errors while polling
+   are ignored and polling goes on (every 2 s, up to about 70 s). */
+function pollTest(n) {
+  if (n > 35) { st.testBusy = false; st.general = "Testi ei vastannut. Tarkista yhteys paneeliin ja yritä uudelleen."; render(); return; }
+  setTimeout(function () {
+    api("GET", "/api/test/result").then(function (r) {
+      if (r.status === 403) { st.testBusy = false; pinNeeded(r.j); return; }
+      if (r.j && r.j.running === false) { st.testBusy = false; st.results = fixResult(r.j); render(); return; }
+      pollTest(n + 1);
+    }).catch(function () { pollTest(n + 1); });
+  }, 2000);
+}
+function fixResult(j) { if (j.error) j.error = friendly(j.error); return j; }
 
 function friendly(m) {
   if (!m) return "";

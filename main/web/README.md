@@ -20,7 +20,8 @@ API: `app_setup_start(bool ap_mode)`, `app_setup_stop()`, `app_setup_set_pin(con
 | `GET /` | | the page (`text/html`) |
 | `GET /api/state` | | `{"ok":true,"ap":bool,"ssid":"","pass_set":bool,"host":"","key_mask":"","max_plugs":4,"plugs":[{"name","id"}]}` |
 | `GET /api/scan` | | `{"ok":true,"nets":[{"ssid","rssi","open"}]}` (strongest first, max 20; one retry if `net_scan` fails; `503 {"error":"scan"}` if still failing) |
-| `POST /api/test` | `{"host","key","plugs":[{"name","id"}]}`; empty `host`/`key` = stored | `{"ok":bool,"error":"","http":200,"plugs":[{"found","online","model","err"}]}` (one entry per plug, from `sh_cloud_get`; takes seconds; `error` holds a validation message or the Shelly error text, never the key) |
+| `POST /api/test` | `{"host","key","plugs":[{"name","id"}]}` plus, in AP mode, `"ssid","pass"` (empty host/key = stored; empty pass + same ssid = stored, same rule as save) | Starts a background job: `{"ok":true,"running":true}` (`409 busy` if one runs). Invalid input answers at once `{"ok":false,"running":false,"error":"<Finnish>"}`. |
+| `GET /api/test/result` | | `{"ok":true,"running":true}` while running, then `{"ok":bool,"running":false,"error":"","http":200,"wifi":{"tested":bool,"ok":bool,"msg":"Verkkoa ei löydy"\|"Väärä salasana"\|"Ei IP-osoitetta ..."\|"Wi-Fi-yhteys toimii"},"plugs":[{"found","online","model","err"}]}`. `error` never holds the key. |
 | `POST /api/save` | `{"ssid","pass","host","key","plugs":[{"name","id"}]}` | `200 {"ok":true}`, restart after about 1.5 s. `400 {"ok":false,"error":"validation","errors":{"ssid"\|"pass"\|"host"\|"key"\|"plugs"\|"p<i>name"\|"p<i>id": "<Finnish message>"}}`; `500 {"error":"save"}` |
 
 ## Validation (server side)
@@ -28,3 +29,7 @@ API: `app_setup_start(bool ap_mode)`, `app_setup_stop()`, `app_setup_set_pin(con
 ssid 1..32 bytes; password empty or 8..63 bytes; host via `sh_normalize_host`; key: printable ASCII without `& # % + ? " \` and < 256 bytes; at most 4 plugs; name 1..31 bytes, valid UTF-8, no control characters; id via `sh_id_valid`, unique (case-insensitive).
 
 Empty key = keep the stored one (error if none stored). Empty password = keep the stored one when the ssid is unchanged; for a different ssid it means an open network (the old password does not apply). Plugs are matched to stored ones by device id: channel, mode and thresholds are kept; new plugs get `set_plug_defaults`. Plugs not in the request are removed.
+
+## Test flow (AP mode)
+
+`/api/test` runs as a job because in AP mode the station first joins the entered Wi-Fi (`net_sta_try`, 15 s), then calls `sh_cloud_get`, then `net_sta_try_end`. The AP may change channel to the router's, so the phone can lose the connection for a moment. The page polls `/api/test/result` every 2 s (up to about 70 s) and ignores network errors while polling. In STA mode the same job runs without the Wi-Fi step (`wifi.tested=false`).

@@ -496,6 +496,89 @@ static esp_err_t h_scan(httpd_req_t *req)
     return send_json(req, "200 OK", o);
 }
 
+/* ---- /api/test: runs as a background job; the page polls /api/test/result ---------------------
+ * In AP mode the station first joins the entered Wi-Fi (net_sta_try, up to 15 s). The AP may move
+ * to the router's channel, so the phone can lose the connection for a moment: that is why the POST
+ * returns at once and the page polls the result (and simply keeps polling over network errors). */
+#define TEST_WIFI_MS 15000
+
+typedef struct {
+    bool ap;
+    char ssid[33];
+    char pass[65];
+    char host[SH_HOST_LEN];
+    char key[SH_KEY_LEN + 1];
+    char ids[PS_MAX_PLUGS][32];
+    uint8_t ch[PS_MAX_PLUGS];
+    int np;
+} test_job_t;
+
+static volatile int s_job;          /* 0 none, 1 running, 2 done */
+static char *s_job_json;            /* result of the last job, owned here */
+
+static void job_task(void *arg)
+{
+    test_job_t *j = arg;
+    cJSON *o = cJSON_CreateObject();
+    cJSON *arr = cJSON_CreateArray();
+    cJSON *w = cJSON_CreateObject();
+    sh_status_t st[PS_MAX_PLUGS];
+    char err[64] = "";
+    int http = 0;
+    bool ok = false, wifi_ok = true;
+    const char *wmsg = "";
+    memset(st, 0, sizeof st);
+
+    if (j->ap) {
+        esp_err_t e = net_sta_try(j->ssid, j->pass, TEST_WIFI_MS);
+        wifi_ok = (e == ESP_OK);
+        if (e == ESP_ERR_NOT_FOUND) wmsg = "Verkkoa ei löydy";
+        else if (e == ESP_ERR_INVALID_RESPONSE) wmsg = "Väärä salasana";
+        else if (e == ESP_ERR_TIMEOUT) wmsg = "Ei IP-osoitetta (reititin ei antanut osoitetta)";
+        else if (e != ESP_OK) wmsg = "Wi-Fi-yhteys epäonnistui";
+        else wmsg = "Wi-Fi-yhteys toimii";
+    }
+    if (wifi_ok) {
+        const char *ids[PS_MAX_PLUGS];
+        for (int i = 0; i < j->np; i++) ids[i] = j->ids[i];
+        ok = sh_cloud_get(j->host, j->key, ids, j->ch, j->np, st, &http, err, sizeof err) == ESP_OK;
+    }
+    if (j->ap) {
+        net_sta_try_end();
+    }
+    if (o && arr && w) {
+        cJSON_AddBoolToObject(w, "tested", j->ap);
+        cJSON_AddBoolToObject(w, "ok", wifi_ok);
+        cJSON_AddStringToObject(w, "msg", wmsg);
+        cJSON_AddBoolToObject(o, "ok", wifi_ok && ok);
+        cJSON_AddBoolToObject(o, "running", false);
+        cJSON_AddStringToObject(o, "error", wifi_ok ? (ok ? "" : err) : "");
+        cJSON_AddNumberToObject(o, "http", http);
+        if (wifi_ok) {
+            for (int i = 0; i < j->np; i++) {
+                cJSON *p = cJSON_CreateObject();
+                if (!p) break;
+                cJSON_AddBoolToObject(p, "found", st[i].found);
+                cJSON_AddBoolToObject(p, "online", st[i].found && st[i].online);
+                cJSON_AddStringToObject(p, "model", st[i].found ? st[i].model : "");
+                cJSON_AddStringToObject(p, "err", ok ? "" : err);
+                cJSON_AddItemToArray(arr, p);
+            }
+        }
+        cJSON_AddItemToObject(o, "wifi", w);
+        cJSON_AddItemToObject(o, "plugs", arr);
+        w = arr = NULL;
+    }
+    free(s_job_json);
+    s_job_json = o ? cJSON_PrintUnformatted(o) : NULL;
+    cJSON_Delete(o);
+    cJSON_Delete(w);
+    cJSON_Delete(arr);
+    secure_free(j, sizeof *j);
+    s_job = 2;
+    vTaskDelete(NULL);
+}
+
 static esp_err_t h_test(httpd_req_t *req)
 {
     if (!authorize(req)) {
@@ -505,102 +588,121 @@ static esp_err_t h_test(httpd_req_t *req)
     if (!root) {
         return ESP_OK;
     }
+    if (s_job == 1) {
+        cJSON_Delete(root);
+        return send_error(req, "409 Conflict", "busy");
+    }
     set_all_t *cur = calloc(1, sizeof *cur);
     plug_in_t *pl = calloc(PS_MAX_PLUGS, sizeof *pl);
-    char *key = calloc(1, SH_KEY_LEN + 1);
-    if (!cur || !pl || !key) {
+    test_job_t *j = calloc(1, sizeof *j);
+    char *kin = calloc(1, 400);
+    char pass[96];
+    if (!cur || !pl || !j || !kin) {
         cJSON_Delete(root);
         secure_free(cur, sizeof *cur);
         free(pl);
-        secure_free(key, SH_KEY_LEN + 1);
+        secure_free(j, sizeof *j);
+        secure_free(kin, 400);
         return send_error(req, "500 Internal Server Error", "memory");
     }
     set_load(set_nvs_backend(), cur);
+    j->ap = s_ap;
 
     const char *fail = NULL;
-    char host[SH_HOST_LEN], raw[SH_HOST_LEN + 8];
+    char raw[SH_HOST_LEN + 8], ssid[96];
     bool tl;
     int np = 0;
     get_str(root, "host", raw, sizeof raw, true, &tl);
     if (raw[0] == '\0') {
         copy_str(raw, sizeof raw, cur->net.sh_host);
     }
-    if (tl || !sh_normalize_host(raw, host, sizeof host)) {
+    if (tl || !sh_normalize_host(raw, j->host, sizeof j->host)) {
         fail = "Palvelimen nimi ei kelpaa";
     }
-    char *kin = calloc(1, 400);
-    if (!kin) {
-        fail = "Muisti loppui";
+    get_str(root, "key", kin, 400, true, &tl);
+    if (tl || strlen(kin) >= SH_KEY_LEN || !key_chars_ok(kin)) {
+        if (!fail) fail = "Valtuutusavain ei kelpaa";
+    } else if (kin[0]) {
+        copy_str(j->key, sizeof j->key, kin);
     } else {
-        get_str(root, "key", kin, 400, true, &tl);
-        if (tl || strlen(kin) >= SH_KEY_LEN || !key_chars_ok(kin)) {
-            if (!fail) fail = "Valtuutusavain ei kelpaa";
-        } else if (kin[0]) {
-            memcpy(key, kin, strlen(kin) + 1);
-        } else {
-            memcpy(key, cur->net.sh_key, sizeof cur->net.sh_key < SH_KEY_LEN ? sizeof cur->net.sh_key : SH_KEY_LEN);
-        }
-        secure_free(kin, 400);
+        copy_str(j->key, sizeof j->key, cur->net.sh_key);
     }
-    if (!fail && key[0] == '\0') {
+    if (!fail && j->key[0] == '\0') {
         fail = "Valtuutusavain puuttuu";
     }
     if (!fail && parse_plugs(root, pl, &np, NULL) != 0) {
         fail = "Pistorasian nimi tai laite-ID ei kelpaa";
     }
-    cJSON_Delete(root);
-
-    cJSON *o = cJSON_CreateObject();
-    cJSON *arr = cJSON_CreateArray();
-    if (!o || !arr) {
-        cJSON_Delete(o);
-        cJSON_Delete(arr);
-        secure_free(cur, sizeof *cur);
-        free(pl);
-        secure_free(key, SH_KEY_LEN + 1);
-        return send_error(req, "500 Internal Server Error", "memory");
-    }
-
-    sh_status_t st[PS_MAX_PLUGS];
-    int http = 0;
-    char err[64] = "";
-    bool ok = false;
     if (!fail && np == 0) {
         fail = "Ei pistorasioita testattavaksi";
     }
-    if (!fail) {
-        const char *ids[PS_MAX_PLUGS];
-        uint8_t ch[PS_MAX_PLUGS];
-        memset(st, 0, sizeof st);
-        for (int i = 0; i < np; i++) {
-            ids[i] = pl[i].id;
-            ch[i] = 0;
-            for (int j = 0; j < cur->plug_count && j < PS_MAX_PLUGS; j++) {
-                if (strcasecmp(cur->plug[j].id, pl[i].id) == 0) {
-                    ch[i] = cur->plug[j].channel;
-                }
+    if (!fail && s_ap) {
+        get_str(root, "ssid", ssid, sizeof ssid, false, &tl);
+        get_str(root, "pass", pass, sizeof pass, false, &tl);
+        if (tl || ssid[0] == '\0' || strlen(ssid) > 32) {
+            fail = "Valitse Wi-Fi-verkko";
+        } else if (pass[0] && (strlen(pass) < 8 || strlen(pass) > 63)) {
+            fail = "Salasanan pituus on 8–63 merkkiä";
+        } else {
+            copy_str(j->ssid, sizeof j->ssid, ssid);
+            if (pass[0]) {
+                copy_str(j->pass, sizeof j->pass, pass);
+            } else if (strcmp(ssid, cur->net.ssid) == 0) {
+                copy_str(j->pass, sizeof j->pass, cur->net.pass);   /* same rule as save */
             }
         }
-        ESP_LOGI(TAG, "test: %d plug(s)", np);
-        ok = sh_cloud_get(host, key, ids, ch, np, st, &http, err, sizeof err) == ESP_OK;
+        memset(pass, 0, sizeof pass);
+    }
+    cJSON_Delete(root);
+
+    esp_err_t ret;
+    if (fail) {
+        cJSON *o = cJSON_CreateObject();
+        if (o) {
+            cJSON_AddBoolToObject(o, "ok", false);
+            cJSON_AddBoolToObject(o, "running", false);
+            cJSON_AddStringToObject(o, "error", fail);
+            cJSON_AddItemToObject(o, "plugs", cJSON_CreateArray());
+        }
+        secure_free(j, sizeof *j);
+        ret = send_json(req, "200 OK", o);
+    } else {
+        j->np = np;
         for (int i = 0; i < np; i++) {
-            cJSON *p = cJSON_CreateObject();
-            if (!p) break;
-            cJSON_AddBoolToObject(p, "found", st[i].found);
-            cJSON_AddBoolToObject(p, "online", st[i].found && st[i].online);
-            cJSON_AddStringToObject(p, "model", st[i].found ? st[i].model : "");
-            cJSON_AddStringToObject(p, "err", ok ? "" : err);
-            cJSON_AddItemToArray(arr, p);
+            copy_str(j->ids[i], sizeof j->ids[i], pl[i].id);
+            j->ch[i] = 0;
+            for (int k = 0; k < cur->plug_count && k < PS_MAX_PLUGS; k++) {
+                if (strcasecmp(cur->plug[k].id, pl[i].id) == 0) j->ch[i] = cur->plug[k].channel;
+            }
+        }
+        ESP_LOGI(TAG, "test started: %d plug(s)%s", np, s_ap ? ", with Wi-Fi" : "");
+        s_job = 1;
+        if (xTaskCreate(job_task, "setup_test", 12288, j, 4, NULL) != pdPASS) {
+            s_job = 0;
+            secure_free(j, sizeof *j);
+            ret = send_error(req, "500 Internal Server Error", "memory");
+        } else {
+            ret = send_json_str(req, "200 OK", "{\"ok\":true,\"running\":true}");
         }
     }
-    cJSON_AddBoolToObject(o, "ok", ok);
-    cJSON_AddStringToObject(o, "error", fail ? fail : (ok ? "" : err));
-    cJSON_AddNumberToObject(o, "http", http);
-    cJSON_AddItemToObject(o, "plugs", arr);
     secure_free(cur, sizeof *cur);
     free(pl);
-    secure_free(key, SH_KEY_LEN + 1);
-    return send_json(req, "200 OK", o);
+    secure_free(kin, 400);
+    return ret;
+}
+
+static esp_err_t h_test_result(httpd_req_t *req)
+{
+    if (!authorize(req)) {
+        return ESP_OK;
+    }
+    if (s_job == 1) {
+        return send_json_str(req, "200 OK", "{\"ok\":true,\"running\":true}");
+    }
+    if (s_job == 2 && s_job_json) {
+        return send_json_str(req, "200 OK", s_job_json);
+    }
+    return send_json_str(req, "200 OK", "{\"ok\":false,\"running\":false,\"error\":\"Testi epäonnistui\",\"plugs\":[]}");
 }
 
 static void restart_cb(void *arg)
@@ -779,7 +881,7 @@ esp_err_t app_setup_start(bool ap_mode)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 12288;          /* sh_cloud_get runs TLS inside the handler task */
     cfg.max_open_sockets = 4;
-    cfg.max_uri_handlers = 8;
+    cfg.max_uri_handlers = 10;
     cfg.lru_purge_enable = true;     /* a phone's captive-portal probes must not exhaust the sockets */
     cfg.recv_wait_timeout = 10;
     cfg.send_wait_timeout = 10;
@@ -795,6 +897,7 @@ esp_err_t app_setup_start(bool ap_mode)
         {.uri = "/api/state", .method = HTTP_GET, .handler = h_state},
         {.uri = "/api/scan", .method = HTTP_GET, .handler = h_scan},
         {.uri = "/api/test", .method = HTTP_POST, .handler = h_test},
+        {.uri = "/api/test/result", .method = HTTP_GET, .handler = h_test_result},
         {.uri = "/api/save", .method = HTTP_POST, .handler = h_save},
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
