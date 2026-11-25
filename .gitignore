@@ -1,0 +1,11 @@
+build/
+build-*/
+managed_components/
+sdkconfig
+sdkconfig.old
+test/host/build/
+*.pyc
+__pycache__/
+.vscode/
+.env
+/test/target/*/build*/

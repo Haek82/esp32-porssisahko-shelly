@@ -1,0 +1,616 @@
+<title>Pörssisähkö Shelly Panel</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Layout: one column; the 1024x600 device screen is the hero, phone setup page + approval notes below. */
+  :root {
+    --bg: #eef0f1; --fg: #16191b; --muted: #5d666c; --line: #d3d8db; --card: #ffffff;
+    --accent: #0a8fb3; --bezel: #1b1d1f; --ok: #1f8a4c; --bad: #c2412d;
+    --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #121416; --fg: #e8ebed; --muted: #9aa3a9; --line: #2b3034; --card: #1a1d20;
+      --accent: #38b8dc; --bezel: #050606; --ok: #4cc27f; --bad: #ef7a64; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #121416; --fg: #e8ebed; --muted: #9aa3a9; --line: #2b3034; --card: #1a1d20;
+    --accent: #38b8dc; --bezel: #050606; --ok: #4cc27f; --bad: #ef7a64; color-scheme: dark;
+  }
+  body { background: var(--bg); color: var(--fg); font: 15px/1.5 var(--font-ui); }
+  .wrap {
+    max-width: 1120px; margin: 0 auto;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 28px 56px;
+    display: grid; gap: 20px;
+  }
+  h1 { font-size: 24px; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+  h2 { font-size: 17px; margin: 0 0 8px; }
+  .lede { color: var(--muted); margin: 4px 0 0; max-width: 72ch; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); }
+  .seg button { font: inherit; font-size: 14px; border: 0; background: transparent; color: var(--fg); padding: 7px 14px; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  .ctl { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
+  .ctl input[type=range] { width: 170px; accent-color: var(--accent); }
+  .ctl output { font-family: var(--font-mono); color: var(--fg); min-width: 3.2em; }
+  .ctl input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .device { background: var(--bezel); border-radius: 18px; padding: 14px; max-width: 100%; box-shadow: 0 18px 40px rgba(0,0,0,.25); }
+  .device canvas { display: block; width: 100%; height: auto; aspect-ratio: 1024 / 600; border-radius: 4px; cursor: pointer; touch-action: manipulation; }
+  .caption { font-size: 13px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+
+  .lower { display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr); gap: 24px; align-items: start; }
+  @media (max-width: 820px) { .lower { grid-template-columns: minmax(0, 1fr); } }
+  .notes { display: grid; gap: 16px; min-width: 0; }
+  .note { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; min-width: 0; }
+  .note ul, .note ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+  .approve { border-color: var(--accent); }
+
+  /* ---- phone frame with the ESP32-served setup page (fixed light look, as the ESP32 serves it) ---- */
+  .phone-col { display: grid; gap: 8px; justify-items: center; min-width: 0; }
+  .phone-col .label { font-size: 13px; color: var(--muted); text-align: center; }
+  .phone { width: 100%; max-width: 360px; background: var(--bezel); border-radius: 36px; padding: 12px; box-shadow: 0 14px 32px rgba(0,0,0,.22); }
+  .ph {
+    --p-bg: #f6f7f8; --p-fg: #15181a; --p-muted: #5f686e; --p-line: #d9dee1; --p-acc: #0a7fa0; --p-ok: #1f8a4c; --p-bad: #c2412d;
+    background: var(--p-bg); color: var(--p-fg); border-radius: 26px; height: 680px; overflow-y: auto;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color-scheme: light;
+  }
+  .ph-url { background: #e6e9eb; color: #444; font-size: 12px; text-align: center; padding: 10px 12px 8px; border-radius: 26px 26px 0 0; position: sticky; top: 0; z-index: 1; }
+  .ph-body { padding: 14px 16px 24px; display: grid; gap: 14px; }
+  .ph h3 { margin: 0; font-size: 18px; }
+  .ph .sub { color: var(--p-muted); font-size: 13px; margin-top: 2px; }
+  .ph fieldset { border: 1px solid var(--p-line); border-radius: 12px; padding: 10px 12px 12px; margin: 0; display: grid; gap: 8px; background: #fff; min-width: 0; }
+  .ph legend { font-weight: 600; padding: 0 4px; font-size: 14px; }
+  .ph label { display: grid; gap: 3px; font-size: 13px; color: var(--p-muted); }
+  .ph input, .ph select {
+    font: inherit; color: var(--p-fg); background: #fff; border: 1px solid var(--p-line); border-radius: 8px; padding: 8px 10px; width: 100%; min-width: 0; box-sizing: border-box;
+  }
+  .ph .help { font-size: 12px; color: var(--p-muted); }
+  .ph .row { display: grid; grid-template-columns: 1fr 1.2fr 34px; gap: 6px; align-items: center; }
+  .ph .row button { height: 36px; border: 1px solid var(--p-line); background: #fff; border-radius: 8px; color: var(--p-muted); font-size: 18px; cursor: pointer; }
+  .ph .btn { font: inherit; font-weight: 600; border-radius: 10px; padding: 10px 12px; cursor: pointer; border: 1px solid var(--p-acc); background: #fff; color: var(--p-acc); }
+  .ph .btn.primary { background: var(--p-acc); color: #fff; }
+  .ph .btn:disabled { opacity: .45; cursor: default; }
+  .ph .results { display: grid; gap: 4px; font-size: 13px; }
+  .ph .ok { color: var(--p-ok); } .ph .bad { color: var(--p-bad); }
+  .ph .pin { display: flex; gap: 8px; }
+  .ph .saved { font-size: 12px; color: var(--p-ok); }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;600&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+
+<div class="wrap">
+  <header>
+    <h1>Pörssisähkö + Shelly panel</h1>
+    <p class="lede">Layout B on the Waveshare 7″ panel (1024×600), now with runtime setup for Wi-Fi and Shelly Cloud. Click the screen as you would tap it. The phone below shows the setup page the panel serves. Prices are the real Nord Pool FI prices for 25–26 Nov 2026; Wi-Fi names, IDs and plug readings are examples.</p>
+  </header>
+
+  <div class="bar" role="group" aria-label="Mockup controls">
+    <div class="seg" role="group" aria-label="Panel state">
+      <button type="button" id="mNormal" aria-pressed="true">Normal use</button>
+      <button type="button" id="mSetup" aria-pressed="false">First boot / setup mode</button>
+    </div>
+    <label class="ctl" for="clock">Time <input type="range" id="clock" min="0" max="1425" step="15" value="1245"><output id="clockOut">20:45</output></label>
+    <label class="ctl" for="tmr"><input type="checkbox" id="tmr" checked> Tomorrow's prices out</label>
+    <label class="ctl" for="online"><input type="checkbox" id="online" checked> Plug online</label>
+  </div>
+
+  <div class="device"><canvas id="scr" width="1024" height="600" aria-label="Simulated panel screen"></canvas></div>
+  <div class="caption"><span id="hint">Tabs along the bottom: Hinnat, Pistorasiat, Asetukset. Tap a bar for its price.</span><span>Fonts: u8g2 Helvetica Bold with ä/ö · QR on device: ricmoo/QRCode</span></div>
+
+  <div class="lower">
+    <div class="phone-col">
+      <div class="phone"><div class="ph" id="ph"></div></div>
+      <div class="label" id="phLabel">Setup page, opened from Asetukset → Asetussivu (PIN needed)</div>
+    </div>
+
+    <div class="notes">
+      <section class="note approve">
+        <h2>Please decide</h2>
+        <ol>
+          <li><b>Setup mode screen</b> (switch above): own Wi-Fi network, password and QR code. Is that clear enough?</li>
+          <li><b>Setup page</b> (phone): Wi-Fi, Shelly server, auth key, up to 4 plugs, connection test. Is anything missing?</li>
+          <li><b>Asetukset tab:</b> plug limits on the left; the network card and the Asetussivu button on the right.</li>
+          <li><b>Pistorasiat and Hinnat:</b> same as before. Any changes?</li>
+        </ol>
+      </section>
+      <section class="note">
+        <h2>How setup works</h2>
+        <ul>
+          <li><b>First boot, or saved Wi-Fi unreachable for 2 min:</b> the panel opens network <b>Porssi-Setup-XXXX</b> with a random password shown on screen. The page opens at 192.168.4.1.</li>
+          <li><b>Later changes:</b> Asetukset → Asetussivu shows the panel's address and a 6-digit PIN that is valid for 10 minutes.</li>
+          <li>The auth key is stored in flash and <b>never sent back</b> to the browser. Leave the field empty to keep the saved key.</li>
+          <li><b>Testaa yhteys</b> asks Shelly Cloud for each device ID before you save.</li>
+          <li>Saving restarts the panel with the new settings. Limits and AUTO/KÄSI are kept.</li>
+        </ul>
+      </section>
+      <section class="note">
+        <h2>How control works</h2>
+        <ul>
+          <li><b>AUTO:</b> ON when price ≤ ON limit, OFF when price ≥ OFF limit, unchanged in between.</li>
+          <li>The button in AUTO is a temporary override that lasts until the next limit crossing.</li>
+          <li><b>KÄSI:</b> only the button switches the plug.</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+// ---------- example data: Nord Pool FI, c/kWh incl. VAT, 15-min slots, 25.11 + 26.11 local time ----------
+const P = [14.26,14.26,14.26,14.26,14.26,18.83,18.48,17.3,18.83,17.32,14.85,13.7,17.76,15.14,15.14,14.07,17.49,17.57,15.14,15.06,15.74,15.22,15.26,18.14,15.26,15.76,16.05,18.75,24.02,21.71,18.82,18.33,24.16,25.03,22.73,22.74,24.56,24.3,25.02,23.32,21.42,21.2,21.2,18.83,18.83,18.83,22.74,20.06,23.14,23.1,19.59,18.82,23.53,23.02,20.21,18.82,20.27,18.83,18.82,18.82,22.67,19.5,18.83,18.82,22.03,21.03,23.49,21.63,17.9,17.82,18.4,18.59,15.67,16.23,16.69,17.44,15.53,14.63,12.57,11.98,12.18,10.75,10.04,9.02,13.39,11.88,10.44,10.11,10.98,11.48,10.87,9.63,11.62,11.29,9.5,8.67,9.31,9.33,9.19,8.51,11.43,18.59,22.64,22.64,18.23,18.83,19.68,21.07,18.23,18.83,20.08,20.67,18.82,18.82,18.82,20.08,15.05,18.17,21.07,24,20.39,24.67,26.24,26.72,24.66,25.47,28.8,30.86,34.77,37.65,39.65,43.79,40.16,43.07,43.46,42.4,42.72,42.81,43.16,41.27,42.93,41.39,41.29,40.31,42.03,40.52,40.51,40.57,40.58,40.16,40.07,43.98,40.91,41.63,43.5,43.4,41.04,42.54,43.21,43.96,39.44,41.31,43.48,44.19,38.71,42.91,43.17,43.93,43.17,42.22,39.64,38.22,43.17,40.01,40.36,39.65,40.43,36.78,36.72,35.06,34.21,32.13,28.91,25.93,34.75,33.22,31.12,27.84,31.38,29.09,27.17,23.48];
+
+// Example setup values (not real credentials)
+const AP = { ssid: "Porssi-Setup-7F3A", pass: "58472913", ip: "192.168.4.1" };
+const STA = { ssid: "KotiWiFi", rssi: -52, ip: "192.168.1.57", pin: "482 913" };
+
+// ---------- device palette (RGB565-friendly) ----------
+const C = {
+  bg: "#000000", white: "#ffffff", lgrey: "#c6c6c6", grey: "#8a8a8a", dgrey: "#3a3a3a", line: "#2a2a2a",
+  card: "#101214", cardLine: "#2c3034",
+  green: "rgb(0,210,0)", amber: "rgb(220,180,0)", red: "rgb(220,30,0)", purple: "rgb(150,0,200)",
+  plug: "#19c3e6", plugDim: "#0d5e70", off: "#4a4a4a", err: "#ff5a3c", yellow: "#ffe000",
+};
+const PRICE_LOW = 8, PRICE_HIGH = 13, PRICE_VERY_HIGH = 20; // colour thresholds from config.h
+const priceColour = (v) => v < PRICE_LOW ? C.green : v < PRICE_HIGH ? C.amber : v < PRICE_VERY_HIGH ? C.red : C.purple;
+const F = (size, weight = "bold") => `${weight} ${size}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+
+// ---------- simulated state ----------
+const S = {
+  mode: "normal",                      // normal | setup
+  page: "prices",                      // prices | plugs | settings
+  minute: 20 * 60 + 45, tomorrow: true, online: true,
+  plug: { name: "Pistorasia 1", model: "S3PL · Shelly Cloud", mode: "AUTO", on: true, override: false, low: 10, high: 20, energy: 3.42, temp: 46 },
+  draft: null, sel: null, selUntil: 0, setupInfo: false, toast: null,
+};
+const slotNow = () => Math.floor(S.minute / 15);
+const nSlots = () => S.tomorrow ? 192 : 96;
+const fmtT = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const fmtP = (v) => v.toFixed(2).replace(".", ",");
+const fmt1 = (v) => v.toFixed(1).replace(".", ",");
+
+function decide(v, lim) { return v <= lim.low ? true : v >= lim.high ? false : null; }
+function autoAt(i, lim) {
+  let s = false, applied = null;
+  for (let k = 0; k <= i; k++) { const d = decide(P[k], lim); if (d !== null && d !== applied) { s = d; applied = d; } }
+  return { s, applied };
+}
+function plan(lim = S.plug) {
+  const out = new Array(nSlots()).fill(null);
+  const mode = lim.mode || S.plug.mode;
+  if (mode !== "AUTO") return out;
+  const now = slotNow();
+  let { applied } = autoAt(now, lim);
+  let s = lim === S.plug ? S.plug.on : autoAt(now, lim).s;
+  for (let i = now; i < nSlots(); i++) {
+    const d = decide(P[i], lim);
+    if (d !== null && d !== applied) { s = d; applied = d; }
+    out[i] = s;
+  }
+  return out;
+}
+function nextSwitch(pl) {
+  const now = slotNow(), cur = pl[now];
+  for (let i = now + 1; i < pl.length; i++) if (pl[i] !== null && pl[i] !== cur) return { i, on: pl[i] };
+  return null;
+}
+function syncAuto() { if (S.plug.mode === "AUTO") { S.plug.on = autoAt(slotNow(), S.plug).s; S.plug.override = false; } }
+const power = () => S.online && S.plug.on ? 1205 : 0;
+
+// ---------- drawing helpers ----------
+const cv = document.getElementById("scr");
+const g = cv.getContext("2d");
+let hits = [];
+const hit = (x, y, w, h, fn) => hits.push({ x, y, w, h, fn });
+function rr(x, y, w, h, r, fill, stroke, lw = 2) {
+  g.beginPath(); g.roundRect(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw; g.stroke(); }
+}
+function text(t, x, y, font, col, align = "left") {
+  g.font = font; g.fillStyle = col; g.textAlign = align; g.textBaseline = "alphabetic"; g.fillText(t, x, y);
+  return g.measureText(t).width;
+}
+function button(x, y, w, h, label, { fill = null, stroke = C.lgrey, col = C.white, size = 24, disabled = false } = {}, fn) {
+  rr(x, y, w, h, 10, disabled ? "#1a1a1a" : fill, disabled ? C.dgrey : stroke);
+  text(label, x + w / 2, y + h / 2 + size * 0.36, F(size), disabled ? C.grey : col, "center");
+  if (!disabled && fn) hit(x, y, w, h, fn);
+}
+function drawQR(data, x, y, size) {
+  rr(x, y, size, size, 10, "#ffffff");
+  if (!window.qrcode) { text("QR", x + size / 2, y + size / 2 + 12, F(32), "#000", "center"); return; }
+  const q = qrcode(0, "M"); q.addData(data); q.make();
+  const n = q.getModuleCount(), cell = Math.floor((size - 24) / n), off = (size - cell * n) / 2;
+  g.fillStyle = "#000";
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) g.fillRect(x + off + c * cell, y + off + r * cell, cell, cell);
+}
+
+// ---------- shared pieces ----------
+function header(rightFn) {
+  const tw = text("PÖRSSISÄHKÖ", 16, 38, F(26), C.white);
+  text("FI", 16 + tw + 12, 38, F(26, "normal"), C.grey);
+  let x = 1008;
+  x -= text(fmtT(S.minute), x, 38, F(26), C.white, "right") + 24;
+  if (rightFn) rightFn(x);
+  g.fillStyle = C.line; g.fillRect(0, 56, 1024, 2);
+}
+function plugChip(x) {
+  if (!S.online) {
+    const w = text("Shelly: ei yhteyttä", x, 37, F(17, "normal"), C.err, "right");
+    g.beginPath(); g.arc(x - w - 12, 31, 5, 0, 7); g.fillStyle = C.err; g.fill(); return;
+  }
+  const on = S.plug.on, label = on ? `PÄÄLLÄ ${power().toLocaleString("fi-FI")} W` : "POIS";
+  const w = text(label, x, 37, F(18), on ? C.plug : C.grey, "right");
+  g.beginPath(); g.arc(x - w - 12, 31, 6, 0, 7); g.fillStyle = on ? C.plug : C.off; g.fill();
+  text(S.plug.mode, x - w - 26, 37, F(14, "normal"), C.grey, "right");
+}
+function priceBlock(cx, y) {
+  const v = P[slotNow()];
+  g.font = F(96); const w = g.measureText(fmtP(v)).width;
+  g.font = F(30); const uw = g.measureText("c/kWh").width;
+  const x0 = cx - (w + 14 + uw) / 2;
+  text(fmtP(v), x0, y, F(96), priceColour(v));
+  text("c/kWh", x0 + w + 14, y - 10, F(30), C.white);
+  const m0 = slotNow() * 15;
+  text(`klo ${fmtT(m0)}–${fmtT(m0 + 15)}`, cx, y + 36, F(22, "normal"), C.lgrey, "center");
+}
+
+function chart(x, y, w, h) {
+  const hours = S.tomorrow ? 48 : 24;
+  const avg = Array.from({ length: hours }, (_, hh) => (P[hh * 4] + P[hh * 4 + 1] + P[hh * 4 + 2] + P[hh * 4 + 3]) / 4);
+  const lim = S.plug;
+  const maxP = Math.max(20, ...avg, lim.high) * 1.08;
+  const ys = (v) => y + h - (v / maxP) * h;
+  const bw = w / hours, curH = Math.floor(S.minute / 60);
+
+  g.fillStyle = "#1c1c1c"; g.fillRect(x, ys(maxP / 2), w, 1);
+  text(String(Math.round(maxP)), x - 8, y + 14, F(15, "normal"), C.grey, "right");
+  text(String(Math.round(maxP / 2)), x - 8, ys(maxP / 2) + 5, F(15, "normal"), C.grey, "right");
+  text("0", x - 8, y + h, F(15, "normal"), C.grey, "right");
+
+  for (let i = 0; i < hours; i++) {
+    const bx = x + i * bw + 1, bwid = Math.max(2, bw - 3), top = ys(avg[i]);
+    g.fillStyle = i === curH ? C.white : priceColour(avg[i]);
+    if (i < curH) g.globalAlpha = 0.45;
+    g.fillRect(bx, top, bwid, y + h - top);
+    g.globalAlpha = 1;
+  }
+  if (S.tomorrow) { g.fillStyle = "#505050"; g.fillRect(x + 24 * bw - 1, y, 2, h + 26); }
+
+  const auto = S.plug.mode === "AUTO";
+  if (auto) {
+    g.setLineDash([10, 7]); g.lineWidth = 2;
+    for (const [v, col, label] of [[lim.low, C.plug, `ON ≤ ${fmt1(lim.low)}`], [lim.high, C.lgrey, `OFF ≥ ${fmt1(lim.high)}`]]) {
+      g.strokeStyle = col; g.beginPath(); g.moveTo(x, ys(v)); g.lineTo(x + w, ys(v)); g.stroke();
+      g.font = F(15); const tw = g.measureText(label).width;
+      g.fillStyle = "#000"; g.fillRect(x + w - tw - 10, ys(v) - 20, tw + 8, 18);
+      text(label, x + w - 6, ys(v) - 6, F(15), col, "right");
+    }
+    g.setLineDash([]);
+  }
+
+  const sy = y + h + 8, sh = 16, pl = plan(), sw = w / (hours * 4);
+  for (let i = 0; i < hours * 4; i++) {
+    const st = pl[i];
+    g.fillStyle = st === null ? (i < slotNow() ? "#141414" : "#2a2a2a") : st ? C.plug : "#2a2a2a";
+    g.fillRect(x + i * sw, sy, Math.ceil(sw), sh);
+  }
+  if (!auto) text("KÄSIOHJAUS", x + w / 2, sy + 13, F(13), C.grey, "center");
+  const nx = x + (S.minute / 15) * sw;
+  g.fillStyle = C.white; g.fillRect(nx - 1, sy - 3, 2, sh + 6);
+
+  for (let i = 0; i < hours; i += 3) text(String(i % 24).padStart(2, "0"), x + i * bw + (i === 24 ? 6 : 2), sy + sh + 22, F(15, "normal"), C.lgrey);
+  text("tänään", x + 2, sy + sh + 44, F(15), C.white);
+  if (S.tomorrow) text("huomenna", x + 24 * bw + 6, sy + sh + 44, F(15), C.white);
+  else text("huomisen hinnat n. klo 14", x + w, sy + sh + 44, F(15, "normal"), C.grey, "right");
+
+  hit(x, y, w, h, (tx) => { S.sel = Math.min(hours - 1, Math.floor((tx - x) / bw)); S.selUntil = Date.now() + 3000; });
+  if (S.sel !== null && S.sel < hours) {
+    const i = S.sel, bx = x + i * bw;
+    g.strokeStyle = C.yellow; g.lineWidth = 2; g.strokeRect(bx - 1, y - 2, bw + 1, h + 4);
+    const pw = 250, ph = 74, px = Math.min(Math.max(x, bx + bw / 2 - pw / 2), x + w - pw);
+    rr(px, y + 6, pw, ph, 8, "#000", C.white, 2);
+    text(`${i >= 24 ? "huom" : "klo"} ${String(i % 24).padStart(2, "0")}:00`, px + 12, y + 32, F(18), C.white);
+    text(`${fmtP(avg[i])} c/kWh`, px + 12, y + 58, F(20), priceColour(avg[i]));
+    const st = pl[i * 4 + 3];
+    if (st !== null) text(st ? "PÄÄLLÄ" : "POIS", px + pw - 12, y + 32, F(16), st ? C.plug : C.grey, "right");
+  }
+}
+
+function segToggle(x, y, w, h, value, onAuto, onManual) {
+  const half = w / 2, auto = value === "AUTO";
+  rr(x, y, w, h, 10, "#111", C.cardLine);
+  rr(x + 3, y + 3, half - 3, h - 6, 8, auto ? C.plug : null);
+  rr(x + half, y + 3, half - 3, h - 6, 8, !auto ? C.lgrey : null);
+  text("AUTO", x + half / 2, y + h / 2 + 8, F(21), auto ? "#000" : C.lgrey, "center");
+  text("KÄSI", x + half * 1.5, y + h / 2 + 8, F(21), !auto ? "#000" : C.lgrey, "center");
+  hit(x, y, half, h, onAuto); hit(x + half, y, half, h, onManual);
+}
+function nextText() {
+  if (S.plug.mode !== "AUTO") return ["Käsiohjaus", "ei automaattisia kytkentöjä"];
+  const n = nextSwitch(plan());
+  if (!n) return ["Seuraava: ei muutosta", "tunnettujen hintojen aikana"];
+  return [`Seuraava: ${n.on ? "PÄÄLLE" : "POIS"} ${n.i >= 96 ? "huom " : "klo "}${fmtT((n.i % 96) * 15)}`, `hinta ${fmtP(P[n.i])} c`];
+}
+
+function plugCard(x, y, w, h) {
+  rr(x, y, w, h, 14, C.card, S.online && S.plug.on ? C.plugDim : C.cardLine);
+  const p = 18; let cy = y + 36;
+  text(S.plug.name, x + p, cy, F(23), C.white);
+  cy += 24; text(S.plug.model, x + p, cy, F(15, "normal"), C.grey);
+  cy += 52;
+  if (!S.online) text("EI YHTEYTTÄ", x + p, cy, F(34), C.err);
+  else {
+    text(S.plug.on ? "PÄÄLLÄ" : "POIS", x + p, cy, F(40), S.plug.on ? C.plug : C.grey);
+    text(`${power().toLocaleString("fi-FI")} W`, x + w - p, cy, F(32), C.white, "right");
+  }
+  cy += 34;
+  const stats = [[`${fmt1(S.plug.energy)} kWh`, "energia"], ["238 V", "jännite"], [`${(power() / 238).toFixed(2).replace(".", ",")} A`, "virta"], [`${S.plug.temp} °C`, "lämpö"]];
+  const cw = (w - 2 * p) / 4;
+  stats.forEach(([v, l], i) => { text(v, x + p + i * cw, cy, F(19), C.white); text(l, x + p + i * cw, cy + 20, F(14, "normal"), C.grey); });
+  cy += 42;
+  const on = S.plug.on;
+  button(x + p, cy, w - 2 * p, 78, on ? "SAMMUTA" : "KÄYNNISTÄ",
+    on ? { stroke: C.lgrey, size: 28, disabled: !S.online } : { fill: C.plug, stroke: C.plug, col: "#000", size: 28, disabled: !S.online },
+    () => { S.plug.on = !S.plug.on; if (S.plug.mode === "AUTO") S.plug.override = true; });
+  cy += 96;
+  segToggle(x + p, cy, w - 2 * p, 54, S.plug.mode, () => { S.plug.mode = "AUTO"; syncAuto(); }, () => { S.plug.mode = "KÄSI"; S.plug.override = false; });
+  cy += 84;
+  const [l1, l2] = nextText();
+  text(l1, x + p, cy, F(19), C.white);
+  text(l2, x + w - p, cy, F(16, "normal"), C.grey, "right");
+  cy += 28;
+  if (S.plug.mode === "AUTO") {
+    text(`ON ≤ ${fmt1(S.plug.low)} c    OFF ≥ ${fmt1(S.plug.high)} c`, x + p, cy, F(17), C.lgrey);
+    if (S.plug.override) text("Käsiohjaus voimassa seuraavaan rajaan", x + w - p, cy, F(14, "normal"), C.yellow, "right");
+  }
+}
+
+// ---------- Asetukset tab ----------
+function openSettings() { S.draft = { low: S.plug.low, high: S.plug.high, mode: S.plug.mode }; S.page = "settings"; S.sel = null; }
+function closeSettings(save) {
+  if (save) { Object.assign(S.plug, S.draft); syncAuto(); S.toast = { text: "Tallennettu", until: Date.now() + 1800 }; }
+  S.draft = null; S.page = "plugs";
+}
+function stepper(x, y, label, key) {
+  const d = S.draft;
+  text(label, x, y + 42, F(21, "normal"), C.lgrey);
+  const bx = x + 250;
+  const clamp = (v) => key === "low" ? Math.min(Math.max(-5, v), d.high) : Math.max(Math.min(100, v), d.low);
+  button(bx, y, 68, 62, "–", { size: 36, stroke: C.dgrey }, () => { d[key] = clamp(d[key] - 0.5); });
+  rr(bx + 80, y, 160, 62, 10, "#000", C.cardLine);
+  text(`${fmt1(d[key])} c`, bx + 160, y + 43, F(30), key === "low" ? C.plug : C.white, "center");
+  button(bx + 252, y, 68, 62, "+", { size: 36, stroke: C.dgrey }, () => { d[key] = clamp(d[key] + 0.5); });
+}
+function settingsView() {
+  const d = S.draft, x = 32, top = 58;
+  text(`Ohjaus – ${S.plug.name}`, x, top + 46, F(25), C.white);
+  let y = top + 74;
+  text("Ohjaustila", x, y + 37, F(21, "normal"), C.lgrey);
+  segToggle(x + 250, y, 320, 56, d.mode, () => { d.mode = "AUTO"; }, () => { d.mode = "KÄSI"; });
+  y += 78; stepper(x, y, "Päälle kun hinta ≤", "low");
+  y += 80; stepper(x, y, "Pois kun hinta ≥", "high");
+
+  // preview of next 24 h
+  y += 82;
+  const pl = plan(d), now = slotNow(), end = Math.min(now + 96, nSlots());
+  let onSlots = 0, sum = 0;
+  const pw = 570, sw = pw / 96;
+  for (let i = now; i < end; i++) {
+    const on = d.mode === "AUTO" && pl[i];
+    if (on) { onSlots++; sum += P[i]; }
+    g.fillStyle = on ? C.plug : "#2a2a2a"; g.fillRect(x + (i - now) * sw, y, Math.ceil(sw), 22);
+  }
+  text(fmtT(S.minute), x, y + 42, F(14, "normal"), C.grey);
+  text(end - now < 96 ? "hinnat loppuvat" : "+24 h", x + pw, y + 42, F(14, "normal"), C.grey, "right");
+  const summary = d.mode === "AUTO" ? `${fmt1(onSlots / 4)} h päällä seuraavan 24 h aikana` + (onSlots ? `, keskihinta ${fmtP(sum / onSlots)} c` : "") : "Käsiohjaus: ei automaattisia kytkentöjä";
+  text(summary, x + pw / 2, y + 42, F(15), C.lgrey, "center");
+
+  button(x, 462, 200, 62, "Peruuta", { size: 22, stroke: C.dgrey }, () => closeSettings(false));
+  button(x + 220, 462, 240, 62, "Tallenna", { fill: C.plug, stroke: C.plug, col: "#000", size: 22 }, () => closeSettings(true));
+
+  // network card
+  const nx = 660, nw = 348, ny = top + 16;
+  rr(nx, ny, nw, 450, 14, C.card, C.cardLine);
+  text("Verkko ja Shelly", nx + 18, ny + 36, F(21), C.white);
+  const rows = [["Wi-Fi", `${STA.ssid}  ${STA.rssi} dBm`, C.green], ["IP-osoite", STA.ip, null], ["Shelly Cloud", S.online ? "yhdistetty" : "ei yhteyttä", S.online ? C.green : C.err], ["Pistorasiat", "1 / 4", null]];
+  let ry = ny + 76;
+  for (const [k, v, dot] of rows) {
+    text(k, nx + 18, ry, F(16, "normal"), C.grey);
+    const vw = text(v, nx + nw - 18, ry, F(17), C.white, "right");
+    if (dot) { g.beginPath(); g.arc(nx + nw - 18 - vw - 12, ry - 6, 5, 0, 7); g.fillStyle = dot; g.fill(); }
+    ry += 36;
+  }
+  text("Muuta Wi-Fiä, Shelly-avainta tai", nx + 18, ry + 10, F(15, "normal"), C.lgrey);
+  text("pistorasioita puhelimella.", nx + 18, ry + 30, F(15, "normal"), C.lgrey);
+  button(nx + 18, ny + 300, nw - 36, 62, "Asetussivu", { size: 22, stroke: C.lgrey }, () => { S.setupInfo = true; });
+  button(nx + 18, ny + 374, nw - 36, 52, "Asetustila (oma Wi-Fi)", { size: 18, stroke: C.dgrey, col: C.lgrey }, () => setMode("setup"));
+}
+
+function setupInfoOverlay() {
+  g.fillStyle = "rgba(0,0,0,.78)"; g.fillRect(0, 0, 1024, 600);
+  const x = 132, y = 70, w = 760, h = 440;
+  rr(x, y, w, h, 16, "#0c0e10", C.lgrey);
+  text("Asetussivu", x + 32, y + 52, F(28), C.white);
+  text("Avaa puhelimella tai tietokoneella samassa verkossa:", x + 32, y + 94, F(18, "normal"), C.lgrey);
+  text(`http://${STA.ip}`, x + 32, y + 140, F(32), C.plug);
+  text("PIN-koodi", x + 32, y + 196, F(18, "normal"), C.lgrey);
+  text(STA.pin, x + 32, y + 250, F(52), C.white);
+  text("Voimassa 10 min", x + 32, y + 282, F(16, "normal"), C.grey);
+  drawQR(`http://${STA.ip}/`, x + w - 272, y + 40, 240);
+  text("Skannaa avataksesi", x + w - 152, y + 310, F(15, "normal"), C.grey, "center");
+  button(x + 32, y + h - 90, 220, 60, "Sulje", { size: 22, stroke: C.lgrey }, () => { S.setupInfo = false; });
+}
+
+function tabBar() {
+  const tabs = [["prices", "Hinnat"], ["plugs", "Pistorasiat"], ["settings", "Asetukset"]];
+  const y = 540, w = 1024 / 3;
+  g.fillStyle = "#0b0b0b"; g.fillRect(0, y, 1024, 60);
+  g.fillStyle = C.line; g.fillRect(0, y, 1024, 2);
+  tabs.forEach(([id, label], i) => {
+    const act = S.page === id;
+    if (act) { g.fillStyle = C.plug; g.fillRect(i * w + 24, y, w - 48, 4); }
+    text(label, i * w + w / 2, y + 38, F(22, act ? "bold" : "normal"), act ? C.white : C.grey, "center");
+    hit(i * w, y, w, 60, () => { if (id === "settings") { if (S.page !== "settings") openSettings(); } else { S.draft = null; S.page = id; } });
+  });
+}
+
+// ---------- setup mode (own access point) ----------
+function setupScreen() {
+  header((x) => text("ASETUSTILA", x, 37, F(18), C.amber, "right"));
+  text("Ensimmäinen käynnistys", 40, 116, F(34), C.white);
+  text("Paneelilla ei ole vielä Wi-Fi- ja Shelly-asetuksia.", 40, 150, F(19, "normal"), C.lgrey);
+  const step = (n, y, title, big, small) => {
+    g.beginPath(); g.arc(58, y - 8, 18, 0, 7); g.fillStyle = C.plug; g.fill();
+    text(String(n), 58, y, F(20), "#000", "center");
+    text(title, 92, y, F(21, "normal"), C.lgrey);
+    if (big) text(big, 92, y + 40, F(30), C.plug);
+    if (small) text(small, 92, y + (big ? 70 : 32), F(18, "normal"), C.white);
+  };
+  step(1, 214, "Yhdistä puhelin Wi-Fi-verkkoon", AP.ssid, `salasana  ${AP.pass}`);
+  step(2, 342, "Avaa selaimessa", `http://${AP.ip}`, "Sivu aukeaa yleensä itsestään.");
+  step(3, 470, "Valitse kotiverkko ja anna Shelly-tiedot", null, "Paneeli käynnistyy uudelleen tallennuksen jälkeen.");
+  drawQR(`WIFI:T:WPA;S:${AP.ssid};P:${AP.pass};;`, 680, 96, 300);
+  text("Skannaa liittyäksesi verkkoon", 830, 430, F(17, "normal"), C.lgrey, "center");
+  text("Odottaa yhteyttä…", 830, 560, F(16, "normal"), C.grey, "center");
+}
+
+function render() {
+  hits = [];
+  if (S.sel !== null && Date.now() > S.selUntil) S.sel = null;
+  g.fillStyle = C.bg; g.fillRect(0, 0, 1024, 600);
+  if (S.mode === "setup") { setupScreen(); return; }
+  header(plugChip);
+  if (S.page === "prices") { priceBlock(512, 160); chart(56, 222, 952, 228); }
+  else if (S.page === "plugs") {
+    plugCard(16, 72, 560, 456);
+    g.setLineDash([8, 8]); rr(592, 72, 416, 456, 14, null, "#333"); g.setLineDash([]);
+    text("Lisää pistorasioita", 800, 290, F(22), C.dgrey, "center");
+    text("asetussivulla, enintään 4", 800, 318, F(17, "normal"), C.dgrey, "center");
+  } else settingsView();
+  tabBar();
+  if (S.toast && Date.now() < S.toast.until) {
+    rr(412, 470, 200, 50, 10, C.plug); text(S.toast.text, 512, 503, F(20), "#000", "center");
+  }
+  if (S.setupInfo) { hits = []; setupInfoOverlay(); }
+}
+
+// ---------- phone: setup page served by the ESP32 ----------
+const PH = {
+  pinOk: false, pinErr: false,
+  wifi: "KotiWiFi", server: "shelly-XX-eu.shelly.cloud", keySaved: true,
+  plugs: [{ name: "Pistorasia 1", id: "a0b1c2d3e4f5" }],
+  results: null, saved: false,
+};
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function renderPhone() {
+  const setup = S.mode === "setup";
+  const ph = document.getElementById("ph");
+  const url = setup ? `${AP.ip}` : `${STA.ip}`;
+  document.getElementById("phLabel").textContent = setup
+    ? `Setup page on the panel's own network (${AP.ssid}); no PIN needed`
+    : "Setup page, opened from Asetukset → Asetussivu (PIN needed)";
+  let body;
+  if (!setup && !PH.pinOk) {
+    body = `<div><h3>Pörssisähkö-paneeli</h3><div class="sub">Anna paneelin näyttämä PIN-koodi.</div></div>
+      <fieldset><legend>PIN-koodi</legend>
+        <div class="pin"><input id="pinIn" inputmode="numeric" placeholder="6 numeroa" value="" aria-label="PIN-koodi">
+        <button class="btn primary" id="pinGo" type="button">Avaa</button></div>
+        ${PH.pinErr ? '<div class="bad">Väärä PIN. Katso koodi paneelilta (Asetukset → Asetussivu).</div>' : '<div class="help">Mockupissa: 482913</div>'}
+      </fieldset>`;
+  } else if (PH.saved) {
+    body = `<div><h3>Tallennettu</h3><div class="sub">Paneeli käynnistyy uudelleen ja yhdistää verkkoon ${esc(PH.wifi)}. Voit sulkea tämän sivun.</div></div>
+      <button class="btn" id="again" type="button">Takaisin asetuksiin</button>`;
+  } else {
+    const firstBoot = setup && !PH.keySaved;
+    body = `<div><h3>Pörssisähkö-paneeli</h3><div class="sub">Asetukset tallentuvat paneelin muistiin.</div></div>
+      <fieldset><legend>Wi-Fi</legend>
+        <label>Verkko<select id="wifiSel">
+          ${[["KotiWiFi", -52], ["KotiWiFi-5G", -60], ["Naapuri_2G", -78], ["DIRECT-TV", -84]].map(([n, r]) => `<option ${n === PH.wifi ? "selected" : ""}>${n}  (${r} dBm)</option>`).join("")}
+        </select></label>
+        <label>Salasana<input type="password" id="wifiPass" placeholder="${setup ? "" : "tallennettu – jätä tyhjäksi"}"></label>
+        <div class="help">Vain 2,4 GHz -verkot toimivat.</div>
+      </fieldset>
+      <fieldset><legend>Shelly Cloud</legend>
+        <label>Palvelin<input id="srv" value="${esc(setup ? "" : PH.server)}" placeholder="shelly-XX-eu.shelly.cloud"></label>
+        <label>Valtuutusavain<input type="password" id="key" placeholder="${firstBoot ? "liitä avain" : "tallennettu (••••3f9c) – jätä tyhjäksi"}"></label>
+        <div class="help">Shelly-sovellus → Käyttäjäasetukset → Valtuutusavain pilveen. Palvelin näkyy samalla sivulla.</div>
+      </fieldset>
+      <fieldset><legend>Pistorasiat (${PH.plugs.length}/4)</legend>
+        ${PH.plugs.map((p, i) => `<div class="row">
+          <input data-i="${i}" data-k="name" value="${esc(p.name)}" aria-label="Nimi ${i + 1}" placeholder="Nimi">
+          <input data-i="${i}" data-k="id" value="${esc(p.id)}" aria-label="Laite-ID ${i + 1}" placeholder="Laite-ID">
+          <button type="button" data-del="${i}" aria-label="Poista ${i + 1}">×</button></div>`).join("")}
+        <button class="btn" id="addPlug" type="button" ${PH.plugs.length >= 4 ? "disabled" : ""}>+ Lisää pistorasia</button>
+        <div class="help">Laite-ID: Shelly-sovellus → laite → Asetukset → Laitteen tiedot.</div>
+      </fieldset>
+      <button class="btn" id="test" type="button">Testaa yhteys</button>
+      ${PH.results ? `<div class="results">${PH.results}</div>` : ""}
+      <button class="btn primary" id="save" type="button">Tallenna ja käynnistä uudelleen</button>`;
+  }
+  ph.innerHTML = `<div class="ph-url">🔒︎ ${url}</div><div class="ph-body">${body}</div>`;
+  bindPhone();
+}
+function bindPhone() {
+  const q = (id) => document.getElementById(id);
+  q("pinGo")?.addEventListener("click", () => {
+    const v = q("pinIn").value.replace(/\D/g, "");
+    if (v === STA.pin.replace(/\D/g, "")) { PH.pinOk = true; PH.pinErr = false; } else PH.pinErr = true;
+    renderPhone();
+  });
+  q("wifiSel")?.addEventListener("change", (e) => { PH.wifi = e.target.value.split("  ")[0]; });
+  document.querySelectorAll("#ph [data-k]").forEach((el) => el.addEventListener("input", () => { PH.plugs[+el.dataset.i][el.dataset.k] = el.value; }));
+  document.querySelectorAll("#ph [data-del]").forEach((el) => el.addEventListener("click", () => { PH.plugs.splice(+el.dataset.del, 1); PH.results = null; renderPhone(); }));
+  q("addPlug")?.addEventListener("click", () => { if (PH.plugs.length < 4) PH.plugs.push({ name: `Pistorasia ${PH.plugs.length + 1}`, id: "" }); renderPhone(); });
+  q("test")?.addEventListener("click", () => {
+    const srv = q("srv").value.trim(), keyEmpty = !q("key").value && (S.mode === "setup" && !PH.keySaved);
+    const lines = [];
+    if (!srv) lines.push('<span class="bad">✗ Palvelin puuttuu</span>');
+    else if (keyEmpty) lines.push('<span class="bad">✗ Valtuutusavain puuttuu</span>');
+    else PH.plugs.forEach((p) => lines.push(/^[0-9a-f]{12}$/i.test(p.id.trim())
+      ? `<span class="ok">✓ ${esc(p.name)}: S3PL-20112EU, online</span>`
+      : `<span class="bad">✗ ${esc(p.name)}: laitetta ei löytynyt tililtä</span>`));
+    PH.results = lines.join("<br>"); renderPhone();
+  });
+  q("save")?.addEventListener("click", () => {
+    PH.saved = true; PH.keySaved = true; renderPhone();
+    if (S.mode === "setup") setTimeout(() => setMode("normal"), 1200);
+  });
+  q("again")?.addEventListener("click", () => { PH.saved = false; PH.results = null; renderPhone(); });
+}
+
+// ---------- controls ----------
+cv.addEventListener("click", (e) => {
+  const r = cv.getBoundingClientRect();
+  const tx = (e.clientX - r.left) * (1024 / r.width), ty = (e.clientY - r.top) * (600 / r.height);
+  const h = [...hits].reverse().find((h) => tx >= h.x && tx < h.x + h.w && ty >= h.y && ty < h.y + h.h);
+  if (h) h.fn(tx, ty); else S.sel = null;
+  render();
+});
+const $ = (id) => document.getElementById(id);
+function setMode(m) {
+  S.mode = m; S.setupInfo = false; S.draft = null; S.sel = null; S.page = "prices";
+  if (m === "setup") { PH.keySaved = false; PH.saved = false; PH.results = null; }
+  PH.pinOk = false; PH.pinErr = false;
+  $("mNormal").setAttribute("aria-pressed", m === "normal"); $("mSetup").setAttribute("aria-pressed", m === "setup");
+  $("hint").textContent = m === "setup"
+    ? "Setup mode: the panel runs its own Wi-Fi network. Fill in and save the phone page to continue."
+    : "Tabs along the bottom: Hinnat, Pistorasiat, Asetukset. Tap a bar for its price.";
+  render(); renderPhone();
+}
+$("mNormal").onclick = () => setMode("normal");
+$("mSetup").onclick = () => setMode("setup");
+$("clock").oninput = (e) => { S.minute = Number(e.target.value); $("clockOut").textContent = fmtT(S.minute); syncAuto(); render(); };
+$("tmr").onchange = (e) => { S.tomorrow = e.target.checked; S.sel = null; syncAuto(); render(); };
+$("online").onchange = (e) => { S.online = e.target.checked; render(); };
+setInterval(() => {
+  if ((S.sel !== null && Date.now() > S.selUntil) || (S.toast && Date.now() > S.toast.until)) { if (S.toast && Date.now() > S.toast.until) S.toast = null; render(); }
+}, 400);
+syncAuto();
+document.fonts?.ready?.then(render);
+render(); renderPhone();
+</script>

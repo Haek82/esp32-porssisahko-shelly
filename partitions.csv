@@ -1,0 +1,27 @@
+# Two-slot OTA layout (wave 5, O2) for the 16 MB flash. No factory app: the bootloader
+# boots the slot that otadata points to and falls back to the other slot (rollback).
+#
+# nvs keeps the exact offset and size of the old single-app table (0x9000, 0x6000), so a
+# normal USB flash (no erase) keeps the settings, Victron keys and engine hours.
+#
+# Map (all offsets 4 KB aligned, app slots 64 KB aligned):
+#   0x000000  bootloader
+#   0x008000  partition table
+#   0x009000  nvs        24 KB   (unchanged)
+#   0x00F000  otadata     8 KB   (which slot boots, image state for rollback)
+#   0x011000  phy_init    4 KB
+#   0x020000  coredump   64 KB   (same place as before)
+#   0x030000  ota_0       6 MB   (0x600000)
+#   0x630000  ota_1       6 MB   (0x600000)
+#   0xC30000  storage   ~3.8 MB  (spare FAT, unused so far)
+#   0xFFFFFF  end of flash
+#
+# After editing this file delete the generated sdkconfig (tools\build.ps1 -Clean).
+# Name,    Type, SubType,  Offset,   Size,     Flags
+nvs,       data, nvs,      0x9000,   0x6000,
+otadata,   data, ota,      0xF000,   0x2000,
+phy_init,  data, phy,      0x11000,  0x1000,
+coredump,  data, coredump, 0x20000,  64K,
+ota_0,     app,  ota_0,    0x30000,  0x600000,
+ota_1,     app,  ota_1,    0x630000, 0x600000,
+storage,   data, fat,      0xC30000, 0x3D0000,
