@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="fi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pörssisähkö-paneeli</title>
+<style>
+:root {
+  --bg: #f6f7f8; --fg: #15181a; --muted: #5f686e; --line: #d9dee1; --card: #ffffff;
+  --acc: #0a7fa0; --ok: #1f8a4c; --bad: #c2412d; --warn: #9a6a00;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121416; --fg: #e8ebed; --muted: #9aa3a9; --line: #2b3034; --card: #1a1d20;
+    --acc: #38b8dc; --ok: #4cc27f; --bad: #ef7a64; --warn: #e0b04a; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+main { max-width: 480px; margin: 0 auto; padding: 16px 16px 40px; display: grid; gap: 14px; }
+h1 { margin: 0; font-size: 20px; }
+.sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; margin: 0; display: grid; gap: 8px; background: var(--card); min-width: 0; }
+legend { font-weight: 600; padding: 0 4px; font-size: 14px; }
+label { display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
+input, select {
+  font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 10px; width: 100%; min-width: 0; min-height: 40px;
+}
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+input.invalid, select.invalid { border-color: var(--bad); }
+.help { font-size: 12px; color: var(--muted); }
+.row { display: grid; grid-template-columns: 1fr 1.2fr 40px; gap: 6px; align-items: start; }
+.row .del { height: 40px; border: 1px solid var(--line); background: var(--card); border-radius: 8px; color: var(--muted); font-size: 20px; cursor: pointer; }
+.btn { font: inherit; font-weight: 600; border-radius: 10px; padding: 11px 12px; min-height: 44px; cursor: pointer; border: 1px solid var(--acc); background: var(--card); color: var(--acc); width: 100%; }
+.btn.primary { background: var(--acc); color: #fff; }
+.btn:disabled { opacity: .45; cursor: default; }
+.results { display: grid; gap: 4px; font-size: 13px; }
+.ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+.err { color: var(--bad); font-size: 12px; margin-top: 2px; }
+.pin { display: flex; gap: 8px; }
+.pin input { font-size: 20px; letter-spacing: .2em; text-align: center; }
+.pin .btn { width: auto; padding: 11px 18px; }
+.hide { display: none !important; }
+</style>
+</head>
+<body>
+<main id="app"><div class="sub">Ladataan…</div></main>
+<script>
+"use strict";
+var MAXP = 4;
+var st = { pin: "", ap: true, ssid: "", pass_set: false, host: "", key_mask: "",
+           plugs: [], nets: null, scanBusy: false, scanFail: false, manual: false,
+           errors: {}, general: "", results: null, testBusy: false, saveBusy: false,
+           saved: false, view: "load", pinMsg: "" };
+var app = document.getElementById("app");
+
+function h(tag, attrs) {
+  var el = document.createElement(tag), i, c;
+  if (attrs) for (var k in attrs) {
+    if (k === "text") el.textContent = attrs[k];
+    else if (k.slice(0, 2) === "on") el.addEventListener(k.slice(2), attrs[k]);
+    else if (attrs[k] === true) el.setAttribute(k, "");
+    else if (attrs[k] !== false && attrs[k] != null) el.setAttribute(k, attrs[k]);
+  }
+  for (i = 2; i < arguments.length; i++) {
+    c = arguments[i];
+    if (c == null || c === false) continue;
+    el.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+  }
+  return el;
+}
+
+/* ---- API ---- */
+function api(method, path, body) {
+  var opt = { method: method, headers: {}, cache: "no-store" };
+  if (st.pin) opt.headers["X-Pin"] = st.pin;
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  return fetch(path, opt).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) {
+      return { status: r.status, j: j };
+    });
+  });
+}
+function netFail() {
+  st.general = "Yhteys paneeliin katkesi. Tarkista, että puhelin on yhteydessä paneelin verkkoon.";
+  render();
+}
+function pinNeeded(j) {
+  var r = (j && j.reason) || "missing";
+  st.view = "pin";
+  st.saveBusy = false; st.testBusy = false;
+  if (r === "wrong") st.pinMsg = "Väärä PIN. Yrityksiä jäljellä: " + (j.left | 0) + ".";
+  else if (r === "locked") st.pinMsg = "Liian monta väärää PINiä. Avaa asetussivu paneelilta uudelleen (Asetukset → Asetussivu).";
+  else if (r === "expired" || r === "closed") st.pinMsg = "PIN on vanhentunut. Avaa asetussivu paneelilta uudelleen (Asetukset → Asetussivu).";
+  else st.pinMsg = "";
+  render();
+}
+
+function loadState() {
+  return api("GET", "/api/state").then(function (r) {
+    if (r.status === 403) { pinNeeded(r.j); return; }
+    if (!r.j.ok) { st.general = "Asetusten luku epäonnistui."; st.view = "form"; render(); return; }
+    var j = r.j;
+    st.ap = !!j.ap; st.ssid = j.ssid || ""; st.pass_set = !!j.pass_set; st.host = j.host || "";
+    st.key_mask = j.key_mask || ""; st.plugs = (j.plugs || []).map(function (p) { return { name: p.name, id: p.id }; });
+    st.view = "form"; st.general = ""; st.errors = {};
+    render();
+    scan();
+  }).catch(netFail);
+}
+
+function scan() {
+  if (st.scanBusy) return;
+  st.scanBusy = true; st.scanFail = false; renderNets();
+  api("GET", "/api/scan").then(function (r) {
+    st.scanBusy = false;
+    if (r.status === 403) { pinNeeded(r.j); return; }
+    if (r.j.ok) { st.nets = r.j.nets || []; } else { st.scanFail = true; }
+    renderNets();
+  }).catch(function () { st.scanBusy = false; st.scanFail = true; renderNets(); });
+}
+
+/* ---- view helpers ---- */
+function fieldErr(k) { return st.errors[k] ? h("div", { class: "err", role: "alert", text: st.errors[k] }) : null; }
+function val(id) { var e = document.getElementById(id); return e ? e.value : ""; }
+
+function currentNet() {
+  var sel = document.getElementById("wifiSel");
+  if (!sel) return { ssid: st.ssid, open: false };
+  if (sel.value === "__other") return { ssid: val("wifiOther").trim(), open: false, manual: true };
+  var n = (st.nets || []).filter(function (x) { return x.ssid === sel.value; })[0];
+  return { ssid: sel.value, open: !!(n && n.open) };
+}
+
+function renderNets() {
+  var box = document.getElementById("netBox");
+  if (!box) return;
+  var prev = document.getElementById("wifiSel");
+  var chosen = prev ? prev.value : (st.ssidSel || st.ssid);
+  var otherVal = val("wifiOther");
+  box.textContent = "";
+  var sel = h("select", { id: "wifiSel", "aria-label": "Verkko", onchange: function () {
+    document.getElementById("otherWrap").classList.toggle("hide", sel.value !== "__other");
+  } });
+  var seen = {}, list = (st.nets || []).slice();
+  list.forEach(function (n) {
+    seen[n.ssid] = 1;
+    sel.appendChild(h("option", { value: n.ssid, text: n.ssid + "  (" + n.rssi + " dBm)" + (n.open ? " avoin" : "") }));
+  });
+  if (st.ssid && !seen[st.ssid]) sel.insertBefore(h("option", { value: st.ssid, text: st.ssid + "  (tallennettu)" }), sel.firstChild);
+  sel.appendChild(h("option", { value: "__other", text: "Muu verkko…" }));
+  if (chosen && Array.prototype.some.call(sel.options, function (o) { return o.value === chosen; })) sel.value = chosen;
+  else if (!st.ssid && sel.options.length > 1) sel.value = sel.options[0].value;
+  box.appendChild(sel);
+  box.appendChild(h("div", { id: "otherWrap", class: sel.value === "__other" ? "" : "hide" },
+    h("input", { id: "wifiOther", placeholder: "Verkon nimi", maxlength: "32", autocapitalize: "none", autocorrect: "off", value: otherVal })));
+  box.appendChild(fieldErr("ssid"));
+  var line = h("div", { class: "help" },
+    st.scanBusy ? "Haetaan verkkoja…" : (st.scanFail ? "Verkkojen haku epäonnistui. " : ""),
+    h("button", { type: "button", class: "btn", style: "width:auto;min-height:32px;padding:4px 10px;margin-top:4px", disabled: st.scanBusy,
+      onclick: scan, text: "Hae verkot uudelleen" }));
+  box.appendChild(line);
+}
+
+function plugRow(p, i) {
+  return h("div", null,
+    h("div", { class: "row" },
+      h("input", { value: p.name, placeholder: "Nimi", maxlength: "31", "aria-label": "Nimi " + (i + 1),
+        class: st.errors["p" + i + "name"] ? "invalid" : "", oninput: function (e) { p.name = e.target.value; } }),
+      h("input", { value: p.id, placeholder: "Laite-ID", maxlength: "23", "aria-label": "Laite-ID " + (i + 1),
+        autocapitalize: "none", autocorrect: "off", spellcheck: "false",
+        class: st.errors["p" + i + "id"] ? "invalid" : "", oninput: function (e) { p.id = e.target.value; } }),
+      h("button", { type: "button", class: "del", "aria-label": "Poista " + (i + 1), text: "×",
+        onclick: function () { syncPlugsFromDom(); st.plugs.splice(i, 1); st.results = null; st.errors = {}; render(); } })),
+    fieldErr("p" + i + "name"), fieldErr("p" + i + "id"));
+}
+function syncPlugsFromDom() { /* inputs update the model on input; nothing else to do */ }
+
+function resultsBox() {
+  if (!st.results) return null;
+  var r = st.results, box = h("div", { class: "results", role: "status" });
+  if (r.error) box.appendChild(h("div", { class: "bad", text: "✗ " + r.error }));
+  (r.plugs || []).forEach(function (p, i) {
+    var name = (st.plugs[i] && st.plugs[i].name) || ("Pistorasia " + (i + 1));
+    if (!r.ok && !r.error) return;
+    if (p.found && p.online) box.appendChild(h("div", { class: "ok", text: "✓ " + name + ": " + (p.model || "tuntematon malli") + ", online" }));
+    else if (p.found) box.appendChild(h("div", { class: "warn", text: "! " + name + ": " + (p.model || "tuntematon malli") + ", offline" }));
+    else if (r.ok) box.appendChild(h("div", { class: "bad", text: "✗ " + name + ": laitetta ei löytynyt tililtä" }));
+  });
+  return box;
+}
+
+function render() {
+  var keep = null;
+  if (document.getElementById("wifiSel")) {
+    keep = { sel: val("wifiSel"), other: val("wifiOther"), pass: val("wifiPass"), key: val("key"), srv: val("srv") };
+    st.ssidSel = keep.sel;
+  }
+  app.textContent = "";
+  renderForm();
+  if (keep && document.getElementById("key")) {
+    document.getElementById("key").value = keep.key;
+    document.getElementById("wifiPass").value = keep.pass;
+    document.getElementById("srv").value = keep.srv;
+    document.getElementById("wifiOther").value = keep.other;
+  }
+}
+function renderForm() {
+  if (st.view === "load") { app.appendChild(h("div", { class: "sub", text: "Ladataan…" })); return; }
+  if (st.view === "pin") { renderPin(); return; }
+  if (st.saved) { renderSaved(); return; }
+  var generalBox = st.general ? h("div", { class: "bad", role: "alert", text: st.general }) : null;
+
+  app.appendChild(h("div", null, h("h1", { text: "Pörssisähkö-paneeli" }),
+    h("div", { class: "sub", text: "Asetukset tallentuvat paneelin muistiin." })));
+
+  app.appendChild(h("fieldset", null, h("legend", { text: "Wi-Fi" }),
+    h("label", null, "Verkko", h("div", { id: "netBox" })),
+    h("label", null, "Salasana",
+      h("input", { type: "password", id: "wifiPass", autocomplete: "off", maxlength: "63",
+        class: st.errors.pass ? "invalid" : "",
+        placeholder: st.pass_set ? "tallennettu – jätä tyhjäksi" : "" })),
+    fieldErr("pass"),
+    h("div", { class: "help", text: "Vain 2,4 GHz -verkot toimivat." })));
+
+  app.appendChild(h("fieldset", null, h("legend", { text: "Shelly Cloud" }),
+    h("label", null, "Palvelin",
+      h("input", { id: "srv", value: st.host, placeholder: "shelly-XX-eu.shelly.cloud", autocapitalize: "none",
+        autocorrect: "off", spellcheck: "false", class: st.errors.host ? "invalid" : "" })),
+    fieldErr("host"),
+    h("label", null, "Valtuutusavain",
+      h("input", { type: "password", id: "key", autocomplete: "off", autocapitalize: "none", spellcheck: "false",
+        class: st.errors.key ? "invalid" : "",
+        placeholder: st.key_mask ? "tallennettu (" + st.key_mask + ") – jätä tyhjäksi" : "liitä avain" })),
+    fieldErr("key"),
+    h("div", { class: "help", text: "Shelly-sovellus → Käyttäjäasetukset → Valtuutusavain pilveen. Palvelin näkyy samalla sivulla." })));
+
+  var fs = h("fieldset", null, h("legend", { text: "Pistorasiat (" + st.plugs.length + "/" + MAXP + ")" }));
+  st.plugs.forEach(function (p, i) { fs.appendChild(plugRow(p, i)); });
+  fs.appendChild(fieldErr("plugs"));
+  fs.appendChild(h("button", { type: "button", class: "btn", id: "addPlug", disabled: st.plugs.length >= MAXP, text: "+ Lisää pistorasia",
+    onclick: function () { st.plugs.push({ name: "Pistorasia " + (st.plugs.length + 1), id: "" }); st.results = null; render(); } }));
+  fs.appendChild(h("div", { class: "help", text: "Laite-ID: Shelly-sovellus → laite → Asetukset → Laitteen tiedot." }));
+  app.appendChild(fs);
+
+  app.appendChild(h("button", { type: "button", class: "btn", id: "test", disabled: st.testBusy || st.saveBusy,
+    text: st.testBusy ? "Testataan…" : "Testaa yhteys", onclick: doTest }));
+  var rb = resultsBox(); if (rb) app.appendChild(rb);
+  app.appendChild(generalBox);
+  app.appendChild(h("button", { type: "button", class: "btn primary", id: "save", disabled: st.saveBusy || st.testBusy,
+    text: st.saveBusy ? "Tallennetaan…" : "Tallenna ja käynnistä uudelleen", onclick: doSave }));
+  renderNets();
+}
+
+function renderPin() {
+  var inp = h("input", { id: "pinIn", inputmode: "numeric", pattern: "[0-9]*", autocomplete: "off", maxlength: "7",
+    placeholder: "6 numeroa", "aria-label": "PIN-koodi",
+    onkeydown: function (e) { if (e.key === "Enter") go(); } });
+  function go() {
+    var v = inp.value.replace(/\D/g, "");
+    if (!v) return;
+    st.pin = v; st.view = "load"; render(); loadState();
+  }
+  app.appendChild(h("div", null, h("h1", { text: "Pörssisähkö-paneeli" }),
+    h("div", { class: "sub", text: "Anna paneelin näyttämä PIN-koodi." })));
+  app.appendChild(h("fieldset", null, h("legend", { text: "PIN-koodi" }),
+    h("div", { class: "pin" }, inp, h("button", { type: "button", class: "btn primary", id: "pinGo", text: "Avaa", onclick: go })),
+    st.pinMsg ? h("div", { class: "bad", role: "alert", text: st.pinMsg }) : null));
+  inp.focus();
+}
+
+function renderSaved() {
+  var n = currentNetName();
+  app.appendChild(h("div", null, h("h1", { text: "Tallennettu" }),
+    h("div", { class: "sub", text: "Paneeli käynnistyy uudelleen" + (n ? " ja yhdistää verkkoon " + n : "") + ". Voit sulkea tämän sivun." })));
+}
+function currentNetName() { return st.ssid; }
+
+/* ---- form -> request ---- */
+function gather() {
+  syncPlugsFromDom();
+  var net = currentNet();
+  return {
+    ssid: net.ssid, pass: val("wifiPass"), host: val("srv").trim(), key: val("key").trim(),
+    plugs: st.plugs.map(function (p) { return { name: (p.name || "").trim(), id: (p.id || "").trim() }; })
+  };
+}
+
+function clientCheck(b) {
+  var e = {};
+  if (!b.ssid || b.ssid.length > 32) e.ssid = "Valitse verkko";
+  var net = currentNet();
+  if (b.pass && (b.pass.length < 8 || b.pass.length > 63)) e.pass = "Salasanan pituus on 8–63 merkkiä";
+  else if (!b.pass && net && net.ssid !== st.ssid && !net.open && !net.manual && st.nets) e.pass = "Anna verkon salasana";
+  if (!b.host) e.host = "Palvelin puuttuu";
+  if (!b.key && !st.key_mask) e.key = "Valtuutusavain puuttuu";
+  var seen = {};
+  b.plugs.forEach(function (p, i) {
+    if (!p.name || p.name.length > 31) e["p" + i + "name"] = "Nimi: 1–31 merkkiä";
+    if (!/^[0-9A-Za-z_-]{6,23}$/.test(p.id)) e["p" + i + "id"] = "Laite-ID: 6–23 merkkiä (a–z, 0–9, - ja _)";
+    else if (seen[p.id.toLowerCase()]) e["p" + i + "id"] = "Sama laite-ID on jo listalla";
+    seen[p.id.toLowerCase()] = 1;
+  });
+  return e;
+}
+
+function keepFormValues(b) {
+  /* render() rebuilds the form; keep what was typed (secrets stay in the DOM-less model only until re-render) */
+  st.host = b.host;
+  if (b.ssid) st.typedSsid = b.ssid;
+}
+
+function doTest() {
+  var b = gather();
+  var e = clientCheck(b);
+  delete e.ssid; delete e.pass;   /* the test does not need the Wi-Fi fields */
+  if (Object.keys(e).length) { st.errors = e; st.results = null; keepFormValues(b); render(); return; }
+  st.errors = {}; st.general = ""; st.results = null; st.testBusy = true; keepFormValues(b); var typedKey = b.key; render();
+  document.getElementById("key").value = typedKey;
+  document.getElementById("wifiPass").value = b.pass;
+  api("POST", "/api/test", { host: b.host, key: b.key, plugs: b.plugs }).then(function (r) {
+    st.testBusy = false;
+    if (r.status === 403) { pinNeeded(r.j); return; }
+    var j = r.j || {};
+    if (r.status !== 200 && !j.error) j = { ok: false, error: "Testi epäonnistui", plugs: [] };
+    else j.error = friendly(j.error);
+    st.results = j; render();
+    document.getElementById("key").value = typedKey; document.getElementById("wifiPass").value = b.pass;
+  }).catch(function () { st.testBusy = false; netFail(); });
+}
+
+function friendly(m) {
+  if (!m) return "";
+  if (/UNAUTHORIZED/i.test(m)) return "Valtuutusavain hylättiin (tarkista avain ja palvelin)";
+  if (/Network|HTTP 0|resolve|connect/i.test(m)) return "Verkkoyhteys pilveen ei toimi: " + m;
+  return m;
+}
+
+function doSave() {
+  var b = gather();
+  var e = clientCheck(b);
+  if (Object.keys(e).length) { st.errors = e; st.general = "Korjaa merkityt kentät."; keepFormValues(b); render(); restore(b); return; }
+  st.errors = {}; st.general = ""; st.saveBusy = true; keepFormValues(b); render(); restore(b);
+  api("POST", "/api/save", b).then(function (r) {
+    st.saveBusy = false;
+    if (r.status === 403) { pinNeeded(r.j); return; }
+    if (r.status === 200 && r.j.ok) { st.ssid = b.ssid; st.saved = true; render(); return; }
+    if (r.j && r.j.errors) { st.errors = r.j.errors; st.general = "Korjaa merkityt kentät."; }
+    else if (r.status === 409) st.general = "Asetukset on jo tallennettu. Paneeli käynnistyy uudelleen.";
+    else st.general = "Tallennus epäonnistui (" + ((r.j && r.j.error) || r.status) + ").";
+    render(); restore(b);
+  }).catch(function () {
+    /* the panel may restart before the answer arrives; the form stays editable */
+    st.saveBusy = false; netFail();
+  });
+}
+function restore(b) {
+  var k = document.getElementById("key"), p = document.getElementById("wifiPass");
+  if (k) k.value = b.key;
+  if (p) p.value = b.pass;
+  var other = document.getElementById("wifiOther"), sel = document.getElementById("wifiSel");
+  if (sel && b.ssid && !Array.prototype.some.call(sel.options, function (o) { return o.value === b.ssid; })) {
+    sel.value = "__other"; other.value = b.ssid; document.getElementById("otherWrap").classList.remove("hide");
+  } else if (sel && b.ssid) { sel.value = b.ssid; }
+}
+
+loadState();
+</script>
+</body>
+</html>

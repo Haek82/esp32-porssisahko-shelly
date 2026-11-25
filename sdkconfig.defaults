@@ -1,0 +1,125 @@
+# After editing this file, delete sdkconfig (tools\build.ps1 -Clean does it),
+# otherwise the old generated value silently wins.
+# Based on esp32-nav-display, trimmed to what the Porssisahko panel needs
+# (no Bluetooth, TWAI/CAN, SD/FATFS; Wi-Fi, TLS and the HTTP server are added).
+
+# --- Target / flash ---
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+# Flash at 120 MHz: required for 120 MHz PSRAM (below). Waveshare's recommended
+# configuration for this board (FLASHFREQ_120M + SPIRAM_SPEED_120M).
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_ESPTOOLPY_FLASHFREQ_120M=y
+CONFIG_BOOTLOADER_FLASH_DC_AWARE=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# --- Octal PSRAM (8 MB, N16R8) ---
+# Octal mode is required; with the wrong mode PSRAM shows up as 2 MB.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# 120 MHz (Waveshare's setting): 50 % more bandwidth for the RGB scan-out than 80 MHz.
+# Experimental on the S3 and temperature-sensitive per Espressif.
+CONFIG_SPIRAM_SPEED_120M=y
+# XIP from PSRAM (code + rodata): flash writes (NVS, coredump) do not stall the display.
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+# Plain malloc() goes to PSRAM whatever its size (LVGL objects with the clib allocator too).
+# Drivers that need internal/DMA RAM ask for it explicitly; 32 KB stay reserved for those.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=32768
+# Allow EXT_RAM_BSS_ATTR for big static buffers (snapshots, HTTP responses).
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
+# --- RGB LCD (bounce buffer / scan-out stability, see components/board/README.md) ---
+# Keep the RGB ISR working while flash is being written.
+CONFIG_LCD_RGB_ISR_IRAM_SAFE=y
+# RESTART_IN_VSYNC stays OFF: in IDF 5.5.4 it can leave the picture shifted by one bounce buffer
+# (10 rows) for minutes. The UI task requests a DMA restart every 5 s instead (ui_core.c).
+# CONFIG_LCD_RGB_RESTART_IN_VSYNC is not set
+# Bigger caches: CPU, LVGL and the RGB scan-out compete less for PSRAM bandwidth.
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+# Pixel clock 24 MHz (as nav, needs PSRAM at 120 MHz). Lower it if the picture flickers.
+CONFIG_BRD_LCD_PCLK_MHZ=24
+# RGB pin map: NAV (default) or PORSSISAHKO, decided by the hardware self-test.
+# CONFIG_BRD_PINMAP_PORSSISAHKO is not set
+CONFIG_BRD_PINMAP_NAV=y
+
+# --- Console: UART0 (CH343 port) only ---
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_NUM=0
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set
+# CONFIG_ESP_CONSOLE_USB_CDC is not set
+# CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG is not set
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# --- FreeRTOS / watchdog ---
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=y
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=y
+
+# --- Partitions (two OTA slots, nvs, coredump; OTA itself is not used yet) ---
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+# No OTA yet: rollback would mark every image "pending verify" with nobody to confirm it.
+# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set
+
+# --- Core dump to flash (coredump partition) ---
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+
+# --- Wi-Fi + lwIP ---
+# Wi-Fi and lwIP buffers go to PSRAM first (internal RAM is the scarce resource). The IRAM
+# optimisations stay off: they take internal SRAM that the heap needs.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_RX_IRAM_OPT is not set
+# TCP/IP task on core 0 with the Wi-Fi task: the UI runs on core 1.
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+# Two SNTP servers (requested by net/T8). Wi-Fi buffer counts are set in code by net.
+CONFIG_LWIP_SNTP_MAX_SERVERS=2
+
+# --- TLS (Shelly Cloud, price API over HTTPS) ---
+# Certificate bundle (verify servers against the Mozilla root list), all mbedTLS memory in
+# PSRAM, 16 KB receive record (servers may send full records), 4 KB send record (short requests).
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
+CONFIG_MBEDTLS_SSL_OUT_CONTENT_LEN=4096
+
+# --- HTTP server (setup page) ---
+# Setup page posts JSON; allow somewhat longer request headers and URIs than the defaults.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+
+# --- Compiler ---
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# --- LVGL 9 ---
+# C library allocator: with SPIRAM_MALLOC_ALWAYSINTERNAL=0 every LVGL allocation lands in PSRAM.
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_USE_LOG=y
+CONFIG_LV_LOG_LEVEL_WARN=y
+# The panel brings its own theme tokens (main/ui/ui_theme.c): LVGL's default theme is off.
+# CONFIG_LV_USE_THEME_DEFAULT is not set
+# CONFIG_LV_USE_THEME_SIMPLE is not set
+# Fonts are generated C files in main/ui/fonts (Inter, see README there). Montserrat 14
+# stays as LVGL's default font and 16 for the LV_SYMBOL_* glyphs.
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+# Not needed on the target, only slow down the build.
+# CONFIG_LV_BUILD_EXAMPLES is not set
+# CONFIG_LV_BUILD_DEMOS is not set

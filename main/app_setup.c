@@ -1,0 +1,822 @@
+/**
+ * @file app_setup.c
+ * @brief Setup web server (T10). Endpoints, JSON and security rules: main/web/README.md.
+ *
+ * Secrets (Wi-Fi password, Shelly auth key, PIN) are never logged and never put into a response:
+ * /api/state returns only set_mask_secret() output and a boolean pass_set.
+ */
+#include "app_setup.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "cJSON.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "net.h"
+#include "set.h"
+#include "set_nvs.h"
+#include "sh.h"
+#include "sh_cloud.h"
+
+static const char *TAG = "setup";
+
+#define MAX_BODY       8192
+#define MAX_SCAN       20
+#define PIN_MAX_WRONG  5
+#define PIN_CMP_LEN    8
+#define RESTART_MS     1500
+#define PORTAL_URL     "http://192.168.4.1/"
+
+/* The page is embedded with EMBED_TXTFILES "web/setup.html" (a NUL is appended). */
+extern const uint8_t setup_html_start[] asm("_binary_setup_html_start");
+extern const uint8_t setup_html_end[]   asm("_binary_setup_html_end");
+
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static httpd_handle_t s_httpd;
+static bool s_ap;
+static char s_pin[PIN_CMP_LEN];       /* "" = closed */
+static int64_t s_pin_until_ms;
+static int s_wrong;
+static bool s_locked;
+static volatile bool s_saved;         /* a save succeeded: refuse further saves until the restart */
+static esp_timer_handle_t s_restart_timer;
+
+static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+/* ---- PIN ----------------------------------------------------------------------------------- */
+void app_setup_set_pin(const char *pin, int64_t valid_until_ms)
+{
+    portENTER_CRITICAL(&s_mux);
+    memset(s_pin, 0, sizeof s_pin);
+    if (pin && pin[0] && strlen(pin) < sizeof s_pin) {
+        strcpy(s_pin, pin);
+    }
+    s_pin_until_ms = valid_until_ms;
+    s_wrong = 0;
+    s_locked = false;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+typedef enum { AUTH_OK, AUTH_MISSING, AUTH_WRONG, AUTH_LOCKED, AUTH_EXPIRED, AUTH_CLOSED } auth_t;
+
+static auth_t check_auth(httpd_req_t *req, int *left)
+{
+    *left = 0;
+    if (s_ap) {
+        return AUTH_OK;
+    }
+    char given[PIN_CMP_LEN];
+    memset(given, 0, sizeof given);
+    size_t hl = httpd_req_get_hdr_value_len(req, "X-Pin");
+    bool have = hl > 0;
+    bool fits = hl > 0 && hl < sizeof given;
+    if (fits) {
+        char tmp[PIN_CMP_LEN + 1];
+        if (httpd_req_get_hdr_value_str(req, "X-Pin", tmp, sizeof tmp) == ESP_OK) {
+            memcpy(given, tmp, hl);
+        } else {
+            fits = false;
+        }
+    }
+
+    auth_t res;
+    portENTER_CRITICAL(&s_mux);
+    if (s_locked) {
+        res = AUTH_LOCKED;
+    } else if (!s_pin[0]) {
+        res = AUTH_CLOSED;
+    } else if (now_ms() >= s_pin_until_ms) {
+        res = AUTH_EXPIRED;
+    } else if (!have) {
+        res = AUTH_MISSING;
+    } else {
+        /* constant-time compare over a fixed length (length mismatch is folded into diff) */
+        unsigned diff = fits ? 0u : 1u;
+        for (int i = 0; i < PIN_CMP_LEN; i++) {
+            diff |= (unsigned)((unsigned char)given[i] ^ (unsigned char)s_pin[i]);
+        }
+        if (diff == 0) {
+            res = AUTH_OK;
+        } else {
+            s_wrong++;
+            if (s_wrong >= PIN_MAX_WRONG) {
+                s_locked = true;
+                res = AUTH_LOCKED;
+            } else {
+                res = AUTH_WRONG;
+            }
+            *left = PIN_MAX_WRONG - s_wrong;
+        }
+    }
+    portEXIT_CRITICAL(&s_mux);
+    memset(given, 0, sizeof given);
+    if (res == AUTH_LOCKED) {
+        ESP_LOGW(TAG, "setup page locked after wrong PINs");
+    }
+    return res;
+}
+
+/* ---- Response helpers ----------------------------------------------------------------------- */
+static void common_headers(httpd_req_t *req)
+{
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+}
+
+static esp_err_t send_json_str(httpd_req_t *req, const char *status, const char *json)
+{
+    common_headers(req);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, json);
+}
+
+/* Takes ownership of obj. */
+static esp_err_t send_json(httpd_req_t *req, const char *status, cJSON *obj)
+{
+    char *s = obj ? cJSON_PrintUnformatted(obj) : NULL;
+    cJSON_Delete(obj);
+    if (!s) {
+        return send_json_str(req, "500 Internal Server Error", "{\"ok\":false,\"error\":\"memory\"}");
+    }
+    esp_err_t e = send_json_str(req, status, s);
+    cJSON_free(s);
+    return e;
+}
+
+static esp_err_t send_error(httpd_req_t *req, const char *status, const char *code)
+{
+    char buf[80];
+    snprintf(buf, sizeof buf, "{\"ok\":false,\"error\":\"%s\"}", code);
+    if (req->method == HTTP_POST) {
+        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req)); /* body may be unread */
+    }
+    return send_json_str(req, status, buf);
+}
+
+/* Returns true when the call may proceed; otherwise a 403 was sent. */
+static bool authorize(httpd_req_t *req)
+{
+    int left;
+    auth_t a = check_auth(req, &left);
+    if (a == AUTH_OK) {
+        return true;
+    }
+    static const char *const reason[] = {"", "missing", "wrong", "locked", "expired", "closed"};
+    char buf[96];
+    snprintf(buf, sizeof buf, "{\"ok\":false,\"error\":\"pin\",\"reason\":\"%s\",\"left\":%d}", reason[a], left);
+    if (req->method == HTTP_POST) {
+        httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+    }
+    send_json_str(req, "403 Forbidden", buf);
+    return false;
+}
+
+/* POST body: JSON content type only (a cross-site form or text/plain POST needs a CORS preflight
+ * for application/json and is blocked), size cap MAX_BODY. Returns a parsed object or NULL (response sent). */
+static cJSON *read_json_body(httpd_req_t *req)
+{
+    char ct[40] = "";
+    httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof ct);
+    if (strncasecmp(ct, "application/json", 16) != 0) {
+        send_error(req, "415 Unsupported Media Type", "content-type");
+        return NULL;
+    }
+    size_t len = req->content_len;
+    if (len == 0) {
+        send_error(req, "400 Bad Request", "empty");
+        return NULL;
+    }
+    if (len > MAX_BODY) {
+        send_error(req, "413 Payload Too Large", "too-large");
+        return NULL;
+    }
+    char *buf = heap_caps_malloc(len + 1, MALLOC_CAP_8BIT);
+    if (!buf) {
+        send_error(req, "500 Internal Server Error", "memory");
+        return NULL;
+    }
+    size_t got = 0;
+    while (got < len) {
+        int r = httpd_req_recv(req, buf + got, len - got);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (r <= 0) {
+            memset(buf, 0, len);   /* body holds secrets */
+            free(buf);
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, NULL);
+            return NULL;
+        }
+        got += (size_t)r;
+    }
+    buf[len] = '\0';
+    cJSON *root = cJSON_ParseWithLength(buf, len);
+    memset(buf, 0, len);
+    free(buf);
+    if (!root || !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        send_error(req, "400 Bad Request", "json");
+        return NULL;
+    }
+    return root;
+}
+
+/* ---- Input helpers --------------------------------------------------------------------------- */
+/* Copy string member k into out (cap bytes). Missing / not a string -> "". Sets *too_long when the
+ * value does not fit (out is then truncated). trim: strip leading/trailing white space. */
+static void get_str(const cJSON *o, const char *k, char *out, size_t cap, bool trim, bool *too_long)
+{
+    out[0] = '\0';
+    *too_long = false;
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsString(it) || !it->valuestring) {
+        return;
+    }
+    const char *s = it->valuestring;
+    size_t n = strlen(s);
+    if (trim) {
+        while (n && isspace((unsigned char)*s)) {
+            s++;
+            n--;
+        }
+        while (n && isspace((unsigned char)s[n - 1])) {
+            n--;
+        }
+    }
+    if (n >= cap) {
+        *too_long = true;
+        n = cap - 1;
+    }
+    memcpy(out, s, n);
+    out[n] = '\0';
+}
+
+static bool has_ctrl(const char *s)
+{
+    for (; *s; s++) {
+        if ((unsigned char)*s < 0x20 || *s == 0x7f) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool utf8_ok(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        int n;
+        if (*p < 0x80) {
+            n = 0;
+        } else if ((*p & 0xE0) == 0xC0 && *p >= 0xC2) {
+            n = 1;
+        } else if ((*p & 0xF0) == 0xE0) {
+            n = 2;
+        } else if ((*p & 0xF8) == 0xF0 && *p <= 0xF4) {
+            n = 3;
+        } else {
+            return false;
+        }
+        p++;
+        while (n--) {
+            if ((*p & 0xC0) != 0x80) {
+                return false;
+            }
+            p++;
+        }
+    }
+    return true;
+}
+
+/* The key goes into a URL query: only plain visible ASCII without URL-special characters. */
+static bool key_chars_ok(const char *k)
+{
+    for (; *k; k++) {
+        unsigned char c = (unsigned char)*k;
+        if (c <= 0x20 || c >= 0x7f || strchr("&#%+?\"\\", c)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    memcpy(dst, src, n);
+    dst[n] = 0;
+}
+
+static void secure_free(void *p, size_t n)
+{
+    if (p) {
+        memset(p, 0, n);
+        free(p);
+    }
+}
+
+/* ---- Plug list parsing (shared by test and save) ------------------------------------------- */
+typedef struct {
+    char name[64];
+    char id[32];
+} plug_in_t;
+
+/* Parses "plugs". Errors go into err (may be NULL) as keys plugs / p<i>name / p<i>id.
+ * Returns the number of errors added. */
+static int parse_plugs(const cJSON *root, plug_in_t *out, int *count, cJSON *err)
+{
+    int nerr = 0;
+    *count = 0;
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "plugs");
+    if (!arr) {
+        return 0;
+    }
+    if (!cJSON_IsArray(arr)) {
+        if (err) cJSON_AddStringToObject(err, "plugs", "Virheellinen pistorasialista");
+        return 1;
+    }
+    int n = cJSON_GetArraySize(arr);
+    if (n > PS_MAX_PLUGS) {
+        if (err) cJSON_AddStringToObject(err, "plugs", "Pistorasioita voi olla enintään 4");
+        return 1;
+    }
+    for (int i = 0; i < n; i++) {
+        const cJSON *p = cJSON_GetArrayItem(arr, i);
+        plug_in_t *o = &out[i];
+        char key[16];
+        bool tl;
+        memset(o, 0, sizeof *o);
+        if (!cJSON_IsObject(p)) {
+            if (err) cJSON_AddStringToObject(err, "plugs", "Virheellinen pistorasialista");
+            return nerr + 1;
+        }
+        get_str(p, "name", o->name, sizeof o->name, true, &tl);
+        if (tl || o->name[0] == '\0' || strlen(o->name) >= SET_NAME_LEN || has_ctrl(o->name) ||
+            !utf8_ok(o->name)) {
+            nerr++;
+            if (err) {
+                snprintf(key, sizeof key, "p%dname", i);
+                cJSON_AddStringToObject(err, key, "Nimi: 1–31 merkkiä");
+            }
+        }
+        get_str(p, "id", o->id, sizeof o->id, true, &tl);
+        if (tl || !sh_id_valid(o->id)) {
+            nerr++;
+            if (err) {
+                snprintf(key, sizeof key, "p%did", i);
+                cJSON_AddStringToObject(err, key, "Laite-ID: 6–23 merkkiä (a–z, 0–9, - ja _)");
+            }
+        } else {
+            for (int j = 0; j < i; j++) {
+                if (strcasecmp(out[j].id, o->id) == 0) {
+                    nerr++;
+                    if (err) {
+                        snprintf(key, sizeof key, "p%did", i);
+                        cJSON_AddStringToObject(err, key, "Sama laite-ID on jo listalla");
+                    }
+                    break;
+                }
+            }
+        }
+        *count = i + 1;
+    }
+    return nerr;
+}
+
+/* ---- Handlers ------------------------------------------------------------------------------- */
+static esp_err_t h_root(httpd_req_t *req)
+{
+    common_headers(req);
+    httpd_resp_set_hdr(req, "Content-Security-Policy",
+                       "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                       "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; "
+                       "frame-ancestors 'none'");
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, (const char *)setup_html_start,
+                           (ssize_t)(setup_html_end - setup_html_start - 1));
+}
+
+static esp_err_t h_favicon(httpd_req_t *req)
+{
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t h_state(httpd_req_t *req)
+{
+    if (!authorize(req)) {
+        return ESP_OK;
+    }
+    set_all_t *cur = calloc(1, sizeof *cur);
+    if (!cur) {
+        return send_error(req, "500 Internal Server Error", "memory");
+    }
+    set_load(set_nvs_backend(), cur);
+    cJSON *o = cJSON_CreateObject();
+    cJSON *plugs = cJSON_CreateArray();
+    char mask[20];
+    set_mask_secret(cur->net.sh_key, mask, sizeof mask);
+    if (o && plugs) {
+        cJSON_AddBoolToObject(o, "ok", true);
+        cJSON_AddBoolToObject(o, "ap", s_ap);
+        cJSON_AddStringToObject(o, "ssid", cur->net.ssid);
+        cJSON_AddBoolToObject(o, "pass_set", cur->net.pass[0] != '\0');
+        cJSON_AddStringToObject(o, "host", cur->net.sh_host);
+        cJSON_AddStringToObject(o, "key_mask", mask);
+        cJSON_AddNumberToObject(o, "max_plugs", PS_MAX_PLUGS);
+        for (int i = 0; i < cur->plug_count && i < PS_MAX_PLUGS; i++) {
+            cJSON *p = cJSON_CreateObject();
+            if (!p) break;
+            cJSON_AddStringToObject(p, "name", cur->plug[i].name);
+            cJSON_AddStringToObject(p, "id", cur->plug[i].id);
+            cJSON_AddItemToArray(plugs, p);
+        }
+        cJSON_AddItemToObject(o, "plugs", plugs);
+        plugs = NULL;
+    }
+    cJSON_Delete(plugs);
+    secure_free(cur, sizeof *cur);
+    return send_json(req, "200 OK", o);
+}
+
+static esp_err_t h_scan(httpd_req_t *req)
+{
+    if (!authorize(req)) {
+        return ESP_OK;
+    }
+    net_ap_info_t *list = calloc(MAX_SCAN, sizeof *list);
+    if (!list) {
+        return send_error(req, "500 Internal Server Error", "memory");
+    }
+    int n = 0;
+    esp_err_t e = net_scan(list, MAX_SCAN, &n);
+    if (e != ESP_OK) {   /* a connect attempt may be running: try once more */
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        n = 0;
+        e = net_scan(list, MAX_SCAN, &n);
+    }
+    if (e != ESP_OK) {
+        free(list);
+        return send_error(req, "503 Service Unavailable", "scan");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON *arr = cJSON_CreateArray();
+    if (o && arr) {
+        cJSON_AddBoolToObject(o, "ok", true);
+        for (int i = 0; i < n; i++) {
+            if (list[i].ssid[0] == '\0') {
+                continue;
+            }
+            cJSON *w = cJSON_CreateObject();
+            if (!w) break;
+            cJSON_AddStringToObject(w, "ssid", list[i].ssid);
+            cJSON_AddNumberToObject(w, "rssi", list[i].rssi);
+            cJSON_AddBoolToObject(w, "open", list[i].open);
+            cJSON_AddItemToArray(arr, w);
+        }
+        cJSON_AddItemToObject(o, "nets", arr);
+        arr = NULL;
+    }
+    cJSON_Delete(arr);
+    free(list);
+    return send_json(req, "200 OK", o);
+}
+
+static esp_err_t h_test(httpd_req_t *req)
+{
+    if (!authorize(req)) {
+        return ESP_OK;
+    }
+    cJSON *root = read_json_body(req);
+    if (!root) {
+        return ESP_OK;
+    }
+    set_all_t *cur = calloc(1, sizeof *cur);
+    plug_in_t *pl = calloc(PS_MAX_PLUGS, sizeof *pl);
+    char *key = calloc(1, SH_KEY_LEN + 1);
+    if (!cur || !pl || !key) {
+        cJSON_Delete(root);
+        secure_free(cur, sizeof *cur);
+        free(pl);
+        secure_free(key, SH_KEY_LEN + 1);
+        return send_error(req, "500 Internal Server Error", "memory");
+    }
+    set_load(set_nvs_backend(), cur);
+
+    const char *fail = NULL;
+    char host[SH_HOST_LEN], raw[SH_HOST_LEN + 8];
+    bool tl;
+    int np = 0;
+    get_str(root, "host", raw, sizeof raw, true, &tl);
+    if (raw[0] == '\0') {
+        copy_str(raw, sizeof raw, cur->net.sh_host);
+    }
+    if (tl || !sh_normalize_host(raw, host, sizeof host)) {
+        fail = "Palvelimen nimi ei kelpaa";
+    }
+    char *kin = calloc(1, 400);
+    if (!kin) {
+        fail = "Muisti loppui";
+    } else {
+        get_str(root, "key", kin, 400, true, &tl);
+        if (tl || strlen(kin) >= SH_KEY_LEN || !key_chars_ok(kin)) {
+            if (!fail) fail = "Valtuutusavain ei kelpaa";
+        } else if (kin[0]) {
+            memcpy(key, kin, strlen(kin) + 1);
+        } else {
+            memcpy(key, cur->net.sh_key, sizeof cur->net.sh_key < SH_KEY_LEN ? sizeof cur->net.sh_key : SH_KEY_LEN);
+        }
+        secure_free(kin, 400);
+    }
+    if (!fail && key[0] == '\0') {
+        fail = "Valtuutusavain puuttuu";
+    }
+    if (!fail && parse_plugs(root, pl, &np, NULL) != 0) {
+        fail = "Pistorasian nimi tai laite-ID ei kelpaa";
+    }
+    cJSON_Delete(root);
+
+    cJSON *o = cJSON_CreateObject();
+    cJSON *arr = cJSON_CreateArray();
+    if (!o || !arr) {
+        cJSON_Delete(o);
+        cJSON_Delete(arr);
+        secure_free(cur, sizeof *cur);
+        free(pl);
+        secure_free(key, SH_KEY_LEN + 1);
+        return send_error(req, "500 Internal Server Error", "memory");
+    }
+
+    sh_status_t st[PS_MAX_PLUGS];
+    int http = 0;
+    char err[64] = "";
+    bool ok = false;
+    if (!fail && np == 0) {
+        fail = "Ei pistorasioita testattavaksi";
+    }
+    if (!fail) {
+        const char *ids[PS_MAX_PLUGS];
+        uint8_t ch[PS_MAX_PLUGS];
+        memset(st, 0, sizeof st);
+        for (int i = 0; i < np; i++) {
+            ids[i] = pl[i].id;
+            ch[i] = 0;
+            for (int j = 0; j < cur->plug_count && j < PS_MAX_PLUGS; j++) {
+                if (strcasecmp(cur->plug[j].id, pl[i].id) == 0) {
+                    ch[i] = cur->plug[j].channel;
+                }
+            }
+        }
+        ESP_LOGI(TAG, "test: %d plug(s)", np);
+        ok = sh_cloud_get(host, key, ids, ch, np, st, &http, err, sizeof err) == ESP_OK;
+        for (int i = 0; i < np; i++) {
+            cJSON *p = cJSON_CreateObject();
+            if (!p) break;
+            cJSON_AddBoolToObject(p, "found", st[i].found);
+            cJSON_AddBoolToObject(p, "online", st[i].found && st[i].online);
+            cJSON_AddStringToObject(p, "model", st[i].found ? st[i].model : "");
+            cJSON_AddStringToObject(p, "err", ok ? "" : err);
+            cJSON_AddItemToArray(arr, p);
+        }
+    }
+    cJSON_AddBoolToObject(o, "ok", ok);
+    cJSON_AddStringToObject(o, "error", fail ? fail : (ok ? "" : err));
+    cJSON_AddNumberToObject(o, "http", http);
+    cJSON_AddItemToObject(o, "plugs", arr);
+    secure_free(cur, sizeof *cur);
+    free(pl);
+    secure_free(key, SH_KEY_LEN + 1);
+    return send_json(req, "200 OK", o);
+}
+
+static void restart_cb(void *arg)
+{
+    (void)arg;
+    ESP_LOGW(TAG, "restarting after save");
+    esp_restart();
+}
+
+static void add_err(cJSON *err, int *n, const char *k, const char *msg)
+{
+    cJSON_AddStringToObject(err, k, msg);
+    (*n)++;
+}
+
+static esp_err_t h_save(httpd_req_t *req)
+{
+    if (!authorize(req)) {
+        return ESP_OK;
+    }
+    if (s_saved) {
+        return send_error(req, "409 Conflict", "saved");
+    }
+    cJSON *root = read_json_body(req);
+    if (!root) {
+        return ESP_OK;
+    }
+    set_all_t *cur = calloc(1, sizeof *cur);
+    set_all_t *nw = calloc(1, sizeof *nw);
+    plug_in_t *pl = calloc(PS_MAX_PLUGS, sizeof *pl);
+    char *kin = calloc(1, 400);
+    char *pin_ = calloc(1, 96);
+    cJSON *err = cJSON_CreateObject();
+    esp_err_t ret = ESP_OK;
+    if (!cur || !nw || !pl || !kin || !pin_ || !err) {
+        ret = send_error(req, "500 Internal Server Error", "memory");
+        goto done;
+    }
+    set_load(set_nvs_backend(), cur);
+    *nw = *cur;
+
+    int nerr = 0, np = 0;
+    bool tl;
+    char ssid[96], raw[SH_HOST_LEN + 8];
+
+    /* ssid: 1..32 bytes */
+    get_str(root, "ssid", ssid, sizeof ssid, false, &tl);
+    if (tl || ssid[0] == '\0' || strlen(ssid) > 32) {
+        add_err(err, &nerr, "ssid", "Valitse verkko (nimi 1–32 merkkiä)");
+    } else {
+        copy_str(nw->net.ssid, sizeof nw->net.ssid, ssid);
+    }
+
+    /* password: empty = keep stored (same ssid) or open network (new ssid); else 8..63 bytes */
+    get_str(root, "pass", pin_, 96, false, &tl);
+    if (tl || (pin_[0] && (strlen(pin_) < 8 || strlen(pin_) > 63))) {
+        add_err(err, &nerr, "pass", "Salasanan pituus on 8–63 merkkiä");
+    } else if (pin_[0]) {
+        copy_str(nw->net.pass, sizeof nw->net.pass, pin_);
+    } else if (strcmp(nw->net.ssid, cur->net.ssid) != 0) {
+        nw->net.pass[0] = '\0';
+    }
+
+    /* Shelly server */
+    get_str(root, "host", raw, sizeof raw, true, &tl);
+    if (tl || !sh_normalize_host(raw, nw->net.sh_host, sizeof nw->net.sh_host)) {
+        add_err(err, &nerr, "host", "Palvelimen nimi ei kelpaa (esim. shelly-XX-eu.shelly.cloud)");
+    }
+
+    /* key: empty = keep stored */
+    get_str(root, "key", kin, 400, true, &tl);
+    if (tl || strlen(kin) >= SH_KEY_LEN || !key_chars_ok(kin)) {
+        add_err(err, &nerr, "key", "Valtuutusavain ei kelpaa");
+    } else if (kin[0]) {
+        copy_str(nw->net.sh_key, sizeof nw->net.sh_key, kin);
+    } else if (nw->net.sh_key[0] == '\0') {
+        add_err(err, &nerr, "key", "Valtuutusavain puuttuu");
+    }
+
+    /* plugs */
+    nerr += parse_plugs(root, pl, &np, err);
+    if (nerr == 0) {
+        nw->plug_count = (uint8_t)np;
+        memset(nw->plug, 0, sizeof nw->plug);
+        for (int i = 0; i < np; i++) {
+            set_plug_t *p = &nw->plug[i];
+            int m = -1;
+            for (int j = 0; j < cur->plug_count && j < PS_MAX_PLUGS; j++) {
+                if (strcasecmp(cur->plug[j].id, pl[i].id) == 0) {
+                    m = j;
+                    break;
+                }
+            }
+            if (m >= 0) {
+                *p = cur->plug[m];       /* keeps channel, mode, thresholds */
+            } else {
+                set_plug_defaults(p, i);
+            }
+            copy_str(p->name, sizeof p->name, pl[i].name);
+            copy_str(p->id, sizeof p->id, pl[i].id);
+            if (!set_plug_valid(p)) {
+                char key[16];
+                snprintf(key, sizeof key, "p%did", i);
+                add_err(err, &nerr, key, "Pistorasian tiedot eivät kelpaa");
+            }
+        }
+    }
+    if (nerr > 0) {
+        cJSON *o = cJSON_CreateObject();
+        if (o) {
+            cJSON_AddBoolToObject(o, "ok", false);
+            cJSON_AddStringToObject(o, "error", "validation");
+            cJSON_AddItemToObject(o, "errors", err);
+            err = NULL;
+        }
+        ret = send_json(req, "400 Bad Request", o);
+        goto done;
+    }
+
+    const set_backend_t *b = set_nvs_backend();
+    if (set_save_net(b, &nw->net) != PS_OK || set_save_plugs(b, nw) != PS_OK) {
+        ESP_LOGE(TAG, "save failed");
+        ret = send_error(req, "500 Internal Server Error", "save");
+        goto done;
+    }
+    s_saved = true;
+    ESP_LOGI(TAG, "settings saved (%d plug(s)), restarting", np);
+    ret = send_json_str(req, "200 OK", "{\"ok\":true}");
+    if (!s_restart_timer) {
+        const esp_timer_create_args_t a = {.callback = restart_cb, .name = "setup_rst"};
+        esp_timer_create(&a, &s_restart_timer);
+    }
+    if (s_restart_timer) {
+        esp_timer_start_once(s_restart_timer, (uint64_t)RESTART_MS * 1000);
+    } else {
+        esp_restart();
+    }
+
+done:
+    cJSON_Delete(root);
+    cJSON_Delete(err);
+    secure_free(cur, sizeof *cur);
+    secure_free(nw, sizeof *nw);
+    free(pl);
+    secure_free(kin, 400);
+    secure_free(pin_, 96);
+    return ret;
+}
+
+/* Captive portal: in AP mode every unknown request is redirected to the setup page. This covers
+ * /generate_204, /hotspot-detect.html, /connecttest.txt, /ncsi.txt, /success.txt, ... */
+static esp_err_t h_not_found(httpd_req_t *req, httpd_err_code_t err)
+{
+    (void)err;
+    if (s_ap) {
+        common_headers(req);
+        httpd_resp_set_status(req, "302 Found");
+        httpd_resp_set_hdr(req, "Location", PORTAL_URL);
+        httpd_resp_set_type(req, "text/plain");
+        return httpd_resp_sendstr(req, "Porssisahko setup: " PORTAL_URL);
+    }
+    common_headers(req);
+    httpd_resp_set_status(req, "404 Not Found");
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, "Not found");
+}
+
+/* ---- Start / stop ---------------------------------------------------------------------------- */
+esp_err_t app_setup_start(bool ap_mode)
+{
+    if (s_httpd) {
+        return ESP_OK;
+    }
+    s_ap = ap_mode;
+    s_saved = false;
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = 12288;          /* sh_cloud_get runs TLS inside the handler task */
+    cfg.max_open_sockets = 4;
+    cfg.max_uri_handlers = 8;
+    cfg.lru_purge_enable = true;     /* a phone's captive-portal probes must not exhaust the sockets */
+    cfg.recv_wait_timeout = 10;
+    cfg.send_wait_timeout = 10;
+    esp_err_t e = httpd_start(&s_httpd, &cfg);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start: %s", esp_err_to_name(e));
+        s_httpd = NULL;
+        return e;
+    }
+    static const httpd_uri_t uris[] = {
+        {.uri = "/", .method = HTTP_GET, .handler = h_root},
+        {.uri = "/favicon.ico", .method = HTTP_GET, .handler = h_favicon},
+        {.uri = "/api/state", .method = HTTP_GET, .handler = h_state},
+        {.uri = "/api/scan", .method = HTTP_GET, .handler = h_scan},
+        {.uri = "/api/test", .method = HTTP_POST, .handler = h_test},
+        {.uri = "/api/save", .method = HTTP_POST, .handler = h_save},
+    };
+    for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) {
+        e = httpd_register_uri_handler(s_httpd, &uris[i]);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "register %s: %s", uris[i].uri, esp_err_to_name(e));
+            httpd_stop(s_httpd);
+            s_httpd = NULL;
+            return e;
+        }
+    }
+    httpd_register_err_handler(s_httpd, HTTPD_404_NOT_FOUND, h_not_found);
+    ESP_LOGI(TAG, "setup server started (%s)", ap_mode ? "AP, no PIN" : "STA, PIN required");
+    return ESP_OK;
+}
+
+void app_setup_stop(void)
+{
+    if (s_httpd) {
+        httpd_stop(s_httpd);
+        s_httpd = NULL;
+        ESP_LOGI(TAG, "setup server stopped");
+    }
+    app_setup_set_pin(NULL, 0);
+}

@@ -1,0 +1,63 @@
+menu "Board (Waveshare ESP32-S3-Touch-LCD-7B)"
+
+    config PS_SELFTEST
+        bool "Run the board self-test at boot before the application"
+        default n
+        help
+            main() calls brd_selftest_run() (colours, gradients, backlight,
+            touch). Use it to decide the pin map (BRD_PINMAP) and timing
+            (BRD_LCD_TIMING) on a given board, then turn it off.
+
+    choice BRD_PINMAP
+        prompt "RGB panel pin map (red data lines and VSYNC)"
+        default BRD_PINMAP_NAV
+        help
+            The two earlier projects used different maps for the red lines
+            and VSYNC (all other pins are identical). Pick the one for which
+            the self-test shows pure colours and a smooth red gradient.
+
+        config BRD_PINMAP_NAV
+            bool "NAV: R0..R4 = 1,2,42,41,40  VSYNC = 3  (esp32-nav-display)"
+        config BRD_PINMAP_PORSSISAHKO
+            bool "PORSSISAHKO: R0..R4 = 2,3,42,41,40  VSYNC = 6  (esp32-porssisahko, Arduino)"
+    endchoice
+
+    choice BRD_LCD_TIMING
+        prompt "RGB panel timing set"
+        default BRD_LCD_TIMING_VENDOR
+        help
+            VENDOR is the Waveshare demo set (esp32-s3-touch-poc). PORSSISAHKO
+            is the set of esp32-porssisahko (active-high syncs, rising PCLK
+            edge); use it if VENDOR misbehaves or together with the
+            PORSSISAHKO pin map.
+
+        config BRD_LCD_TIMING_VENDOR
+            bool "Waveshare vendor timings (HPW162 HBP152 HFP48 VPW45 VBP13 VFP3, PCLK falling)"
+        config BRD_LCD_TIMING_PORSSISAHKO
+            bool "Porssisahko timings (HPW48 HBP128 HFP40 VPW3 VBP45 VFP13, PCLK rising)"
+    endchoice
+
+    config BRD_LCD_PCLK_MHZ
+        int "RGB pixel clock (MHz)"
+        range 6 40
+        default 21
+        help
+            Start at 21. Proven range 12 (very stable) to 30 (vendor demo).
+            nav runs 24 with PSRAM at 120 MHz (sdkconfig.defaults).
+
+    config BRD_LCD_BOUNCE_ROWS
+        int "Bounce buffer height in rows (internal SRAM, 2 buffers of 1024 x rows x 2 B)"
+        range 4 40
+        default 10
+        help
+            Try 20 if drift appears while PSRAM is busy.
+
+    config BRD_LCD_ISR_CORE
+        int "CPU core for the RGB panel interrupts (bounce-buffer refill, VSYNC)"
+        range 0 1
+        default 1
+        help
+            The panel is created on this core, so its interrupts run there.
+            Core 1 keeps them away from Wi-Fi and lwIP interrupts on core 0.
+
+endmenu
