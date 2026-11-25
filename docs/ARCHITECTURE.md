@@ -107,7 +107,7 @@ typedef struct {
 
 typedef struct {
     set_all_t    cfg;          /* secrets wiped: net.pass and net.sh_key are "" */
-    char         key_mask[16]; /* set_mask_secret(sh_key) */
+    char         key_mask[20]; /* set_mask_secret(sh_key): 4 bullets (12 B) + 4 chars + NUL */
     pr_store_t   prices;       ps_utc_t prices_at;  char price_err[48];
     app_plug_rt_t plug[PS_MAX_PLUGS];
     net_state_t  net;          char ip[16];  int8_t rssi;
