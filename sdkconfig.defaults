@@ -123,3 +123,6 @@ CONFIG_LV_FONT_MONTSERRAT_16=y
 # Not needed on the target, only slow down the build.
 # CONFIG_LV_BUILD_EXAMPLES is not set
 # CONFIG_LV_BUILD_DEMOS is not set
+
+# QR codes on the Asetussivu overlay and the setup-mode screen (T7)
+CONFIG_LV_USE_QRCODE=y

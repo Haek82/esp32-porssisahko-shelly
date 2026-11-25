@@ -1,0 +1,3 @@
+# Hardware bring-up image: runs the board self-test (about 2 min) before the app.
+# Build: idf.py -B build-selftest -D SDKCONFIG=build-selftest/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.selftest" build
+CONFIG_PS_SELFTEST=y

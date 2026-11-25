@@ -11,10 +11,10 @@ Orchestrator: T00 (Claude Opus 5.5). Each task is done by one agent; the model i
 | T5 | shelly: `sh.h` (pure) + host tests; `sh_cloud.c` client | Sonnet | T00 (client links after T8) | 1 | done |
 | T6 | settings: `set.h` model + RAM-backend host tests + NVS backend | Sonnet | T00 | 1 | done |
 | T8 | net: Wi-Fi STA (persistent) / SoftAP + captive DNS / scan / SNTP / `net_https` | Sonnet | T00 | 1 | done |
-| T7 | UI pages (LVGL) per mockup | Sonnet | T2, T4, T3 | 2 | todo |
+| T7 | UI pages (LVGL) per mockup | Sonnet | T2, T4, T3 | 2 | done |
 | T10 | Setup web server + page | Sonnet | T5, T6, T8 | 2 | done |
 | T9 | Integration: app task, state, controller loop, boot flow | Opus | all above | 3 | todo |
-| HW | Flash + hardware tests with the owner (COM ports) | T00 + owner | T9 | 3 | todo |
+| HW | Flash + hardware tests with the owner (COM ports) | T00 + owner | T9 | 3 | part 1 done (display, touch) |
 | T11 | README, BUILD.md, USER_GUIDE.md | Haiku | T9 | 4 | todo |
 | T12 | Final review incl. security of setup page and secrets | Opus | all | 4 | todo |
 
@@ -40,3 +40,5 @@ Orchestrator: T00 (Claude Opus 5.5). Each task is done by one agent; the model i
 - **T9 (from T10):** main/CMakeLists.txt: add `"app_setup.c"` to SRCS, `esp_http_server json settings shelly net esp_timer` (+ prices control common) to REQUIRES, `EMBED_TXTFILES "web/setup.html"`. Init order: `set_nvs_init()`, `net_init()` before `app_setup_start`. AP: `net_ap_start()` then `app_setup_start(true)`. STA: `app_setup_start(false)` + `app_setup_set_pin(pin, now_ms + 600000)`; call `app_setup_stop()` on PIN expiry / lock-out / close. The module restarts itself 1.5 s after a successful save. `/api/test` runs `sh_cloud_get` in the httpd task (net_https and sh_cloud are mutex-serialized, so it is safe; polling just waits).
 - **T9 (from T2):** UI hook is `ui_start(build_cb)` (build runs once in the UI task with the lock held); `ui_lock()/ui_unlock()` recursive. Fonts `UI_FONT_14..30`, `UI_FONT_NUM` (96 px). Logs `MEM:` 4 s after UI start.
 - **HW (from T2):** pin map default NAV; run the self-test (`CONFIG_PS_SELFTEST=y`) first and check picture, red gradient and the `redbits` step; if wrong switch `BRD_PINMAP` to PORSSISAHKO (and maybe `BRD_LCD_TIMING_PORSSISAHKO`, lower PCLK). Check touch corners. Shelly auth key of the owner is 92 alphanumeric chars (T10 key-charset rule is fine).
+- **HW-1 (2026-11-25, owner + T00, COM11):** board self-test with `sdkconfig.selftest`: **pin map NAV and VENDOR timing are correct** (colours, gradients, red bits, backlight all good). Touch: GT911 at 0x5D, full range x 1..1001 / y 96..591. First run: every GT911 read failed with an I2C error for the whole touch step (bus stuck after init, no recovery); second run with an I2C scan before the step: 0 errors in two touch steps. → intermittent; the touch driver must recover by itself (bus reset + GT911 re-init after repeated errors). Assigned to T2 (follow-up).
+- **T9 (from T7):** main/CMakeLists.txt: add `ui/ui_frame.c ui/ui_splash.c ui/ui_demo.c` (demo is empty without `UI_DEMO_DATA`), REQUIRES `prices control settings shelly net`; `ui_start(ui_app_build)` from `ui_frame.h`; set TZ + `tzset()` before the UI; `pin_until` on the `esp_timer_get_time()/1000` base; on poll failure clear `st.found`/`online` or set `err` (UI shows offline); `st_at == 0` and empty `err` = unknown (plan greyed). Splash stays until a price exists for now (or 90 s with plugs configured). `CONFIG_LV_USE_QRCODE=y` added to sdkconfig.defaults by T00. UI demo: `test/target/t7/build.ps1 [-Plugs n] [-Scenario 0..3]`.
