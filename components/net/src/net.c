@@ -43,6 +43,8 @@ static char                 s_ip[16];
 static bool                 s_offline_valid;
 static int64_t              s_offline_since_us;
 static uint32_t             s_backoff_ms = BACKOFF_MIN_MS;
+static volatile bool        s_try_active, s_try_got_ip, s_try_failed;   /* net_sta_try */
+static volatile int         s_try_reason;
 
 static void lock(void) { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
@@ -97,6 +99,11 @@ static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_wifi_connect();
         }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        if (s_try_active && !s_try_failed) {
+            const wifi_event_sta_disconnected_t *d = data;
+            s_try_reason = d ? d->reason : 0;
+            s_try_failed = true;
+        }
         if (!s_sta_wanted) {
             return;
         }
@@ -118,7 +125,12 @@ static void wifi_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_offline_valid = false;
         s_backoff_ms = BACKOFF_MIN_MS;
         unlock();
-        start_sntp();
+        if (s_try_active) {
+            s_try_got_ip = true;        /* setup-page test: no SNTP (see README) */
+        }
+        if (s_sta_wanted) {
+            start_sntp();
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         lock();
         if (s_sta_wanted) {
@@ -241,6 +253,85 @@ esp_err_t net_sta_start(const char *ssid, const char *pass)
         }
     }
     return e;
+}
+
+/* Wi-Fi disconnect reason: 201 = no AP found with that name. Everything else during a try (4-way handshake
+ * timeout 15/204, auth 2/202, association 203, 205 ...) is reported as a failed authentication. */
+esp_err_t net_sta_try(const char *ssid, const char *pass, int timeout_ms)
+{
+    if (!s_inited || net_state() != NET_AP) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!ssid || !ssid[0] || strlen(ssid) > 32 || (pass && strlen(pass) > 63)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!pass) {
+        pass = "";
+    }
+    if (timeout_ms <= 0) {
+        timeout_ms = 15000;
+    }
+    s_try_active = false;
+    esp_wifi_disconnect();              /* drop a previous try; its disconnect event is ignored below */
+    vTaskDelay(pdMS_TO_TICKS(300));
+
+    wifi_config_t wc = {0};
+    memcpy(wc.sta.ssid, ssid, strlen(ssid));
+    memcpy(wc.sta.password, pass, strlen(pass));
+    wc.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    wc.sta.pmf_cfg.capable = true;
+    wc.sta.pmf_cfg.required = false;
+    wc.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
+    wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    esp_err_t e = esp_wifi_set_config(WIFI_IF_STA, &wc);
+    memset(&wc, 0, sizeof wc);
+    if (e != ESP_OK) {
+        return e;
+    }
+    s_try_got_ip = false;
+    s_try_failed = false;
+    s_try_reason = 0;
+    s_try_active = true;
+    e = esp_wifi_connect();
+    if (e != ESP_OK) {
+        s_try_active = false;
+        return e;
+    }
+    for (int waited = 0; waited < timeout_ms; waited += 100) {
+        if (s_try_got_ip) {
+            return ESP_OK;              /* stays connected: net_https now runs over the station */
+        }
+        if (s_try_failed) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    esp_err_t r = ESP_ERR_TIMEOUT;
+    if (s_try_got_ip) {
+        r = ESP_OK;
+    } else if (s_try_failed) {
+        r = s_try_reason == WIFI_REASON_NO_AP_FOUND ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_RESPONSE;
+    }
+    if (r != ESP_OK) {
+        s_try_active = false;
+        esp_wifi_disconnect();
+    }
+    return r;
+}
+
+void net_sta_try_end(void)
+{
+    if (!s_inited) {
+        return;
+    }
+    s_try_active = false;
+    if (net_state() == NET_AP) {
+        esp_wifi_disconnect();
+        lock();
+        s_ip[0] = 0;
+        unlock();
+    }
 }
 
 net_state_t net_state(void)

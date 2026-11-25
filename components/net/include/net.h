@@ -39,6 +39,17 @@ uint32_t  net_offline_ms(void);          /**< ms since the station lost (or neve
  */
 esp_err_t net_ap_start(char *ssid_out, size_t ssid_cap, char *pass_out, size_t pass_cap);
 
+/**
+ * Setup mode only (after net_ap_start): connect the station half to ssid/pass while the AP stays
+ * up, so the setup page can test Wi-Fi + Shelly Cloud before saving. Blocks until an IP is
+ * obtained or timeout_ms. ESP_OK = got IP (station stays connected until net_sta_try_end or the
+ * next net_sta_try); ESP_ERR_NOT_FOUND = network not seen; ESP_ERR_INVALID_RESPONSE = wrong
+ * password / auth failed; ESP_ERR_TIMEOUT = associated but no IP. No automatic reconnect.
+ * The AP may move to the router's channel (phones normally follow).
+ */
+esp_err_t net_sta_try(const char *ssid, const char *pass, int timeout_ms);
+void      net_sta_try_end(void);
+
 /** Blocking scan (about 3 s), strongest first, duplicates merged. Works in STA and AP mode. */
 esp_err_t net_scan(net_ap_info_t *out, int max, int *count);
 

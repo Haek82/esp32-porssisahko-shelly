@@ -10,6 +10,7 @@ Wi-Fi station (kept connected), setup SoftAP with captive DNS, scan, SNTP and HT
 | `net_sta_start(ssid, pass)` | Station mode, connects, reconnects forever. May be called again with new credentials. |
 | `net_state() / net_ip() / net_rssi() / net_offline_ms()` | Thread-safe (mutex). `net_rssi` queries the driver, 0 when not connected. |
 | `net_ap_start(ssid, cap, pass, cap)` | Setup mode, see below. `ssid_cap >= 18`, `pass_cap >= 9`. |
+| `net_sta_try(ssid, pass, timeout_ms)` / `net_sta_try_end()` | Setup mode only (state `NET_AP`, else `ESP_ERR_INVALID_STATE`). See "Connection test". |
 | `net_scan(out, max, &count)` | Blocking (about 3 s). Hidden SSIDs skipped, duplicates merged keeping the strongest, sorted strongest first. Needs Wi-Fi started (after `net_sta_start` or `net_ap_start`). Fails with a Wi-Fi error if a connect attempt is running at the same moment. |
 | `net_time_valid()` | True after the first SNTP sync callback. |
 | `net_https(...)` | See below. |
@@ -33,6 +34,12 @@ APSTA mode (the idle STA half is needed for scanning). SSID `Porssi-Setup-XXXX` 
 ## Captive DNS (`net_dns.c`)
 
 One task (`net_dns`, 3 KB stack, priority 3, one 512 B static buffer), UDP port 53. A standard query for type A / class IN gets one answer, 192.168.4.1, TTL 30 s. Every other packet (AAAA, others, responses, malformed) is ignored, as specified. Started by `net_ap_start`; it is never stopped (setup mode ends with a restart).
+
+## Connection test (`net_sta_try`)
+
+For the setup page's "Testaa yhteys". After `net_ap_start` (APSTA) it sets the STA config, calls `esp_wifi_connect()` once and waits for an IP (poll 100 ms). No auto-reconnect: the retry timer is off in AP mode. Results: `ESP_OK` got IP (station stays connected so `net_https` works over it, until `net_sta_try_end()` or the next try, which first disconnects); `ESP_ERR_NOT_FOUND` disconnect reason 201 (no AP with that name); `ESP_ERR_INVALID_RESPONSE` any other disconnect during the try (4-way handshake timeout 15/204, auth 2/202, assoc 203, 205: wrong password or security mismatch); `ESP_ERR_TIMEOUT` no disconnect and no IP before `timeout_ms` (associated but DHCP missing, or still searching). On failure the station is disconnected. SSID and password are never logged. Blocking: call from the http server task or a worker, not the Wi-Fi event task. The AP moves to the router's channel while connected (phones normally follow; a dropped phone must reconnect to the setup AP). The IP is not published through `net_ip()` (state stays `NET_AP`).
+
+SNTP / time: not started during a try. IDF's default `CONFIG_MBEDTLS_HAVE_TIME_DATE=n` means certificate "valid from/to" are not checked, so TLS works with an unset clock (1970). If that option is ever enabled, a try would fail TLS verification until SNTP has synced; then start SNTP in the try and wait about 5 s.
 
 ## HTTPS (`net_https`)
 
