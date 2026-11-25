@@ -7,7 +7,7 @@ Orchestrator: T00 (Claude Opus 5.5). Each task is done by one agent; the model i
 | T00 | Scaffold, shared headers, harness, ARCHITECTURE | Opus (orchestrator) | — | 0 | done |
 | T2 | Bring-up: sdkconfig.defaults, board component (copied/trimmed, pin-map Kconfig), LVGL port + fonts (ä/ö) + test screen, image builds | Sonnet | T00 | 1 | todo |
 | T3 | prices: `pr.h` implementation + host tests (fixtures from the real API) | Sonnet | T00 | 1 | done |
-| T4 | control: `ctl.h` implementation + host tests (port the prototype behaviour) | Opus | T00 | 1 | todo |
+| T4 | control: `ctl.h` implementation + host tests (port the prototype behaviour) | Opus | T00 | 1 | done |
 | T5 | shelly: `sh.h` (pure) + host tests; `sh_cloud.c` client | Sonnet | T00 (client links after T8) | 1 | done |
 | T6 | settings: `set.h` model + RAM-backend host tests + NVS backend | Sonnet | T00 | 1 | done |
 | T8 | net: Wi-Fi STA (persistent) / SoftAP + captive DNS / scan / SNTP / `net_https` | Sonnet | T00 | 1 | done |
@@ -34,3 +34,6 @@ Orchestrator: T00 (Claude Opus 5.5). Each task is done by one agent; the model i
 - **T9:** `net_https` is serialized and meant for the app task only; returns ESP_OK with status != 200 for HTTP errors; only https://. `net_ap_start` stops the station: leave setup mode by restart. Log `heap_caps_get_free_size(MALLOC_CAP_INTERNAL)` at boot and after the first TLS request (RAM risk with AP+STA+TLS). (T8)
 - **T10:** `net_scan` fails while a connect attempt is running: retry once. Captive portal relies on DHCP offering 192.168.4.1 as DNS (untested on phones); AAAA queries are ignored (could slow the pop-up; one-line change in net_dns.c). (T8)
 - **T12:** secrets are in plain NVS (no flash encryption). Check that no path sends `set_all_t` secrets to the web page or logs. (T6)
+- **T9:** a manual switch while `last_applied == -1` (just after boot / while commands fail) is reverted on the next tick if the price is past a threshold. Prevent it: run `ctl_evaluate` as soon as the first plug status arrives (before the UI accepts switching), and when the user switches with `last_applied == -1`, set `last_applied` to the current `ctl_decide` result (if not KEEP) before `ctl_manual_switch`, so the override holds until the next crossing. (T4)
+- **T9:** a failed command at a crossing is retried every tick while the decision stays the same; if the price moves into the band first, it is not retried (documented prototype behaviour). Show the failure on the plug card (`err`). (T4)
+- **T7:** `ctl_plan` needs a known plug state; while the plug state is unknown (no status yet / offline) show the plan strip greyed out. Verified scenario (mockup data, 10/20 c, 25.11 20:45): ON now, next OFF 26.11 01:30 (22.64 c), 4.75 h ON in the next 24 h at 10.80 c. (T4)
