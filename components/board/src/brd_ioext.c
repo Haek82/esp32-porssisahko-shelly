@@ -168,3 +168,17 @@ uint8_t brd_backlight_get(void)
 {
     return s_bl_pct;
 }
+
+void brd_ioext_bus_lock(void)
+{
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+}
+
+void brd_ioext_bus_unlock(void)
+{
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+}

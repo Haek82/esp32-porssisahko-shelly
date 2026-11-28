@@ -10,3 +10,7 @@
 #define BRD_IOEXT_REG_PWM 0x05
 #define BRD_IOEXT_REG_ADC 0x06
 #define BRD_I2C_TIMEOUT_MS 100
+
+/* Held by the IO expander around its transactions; touch recovery takes it before resetting the shared bus. */
+void brd_ioext_bus_lock(void);
+void brd_ioext_bus_unlock(void);

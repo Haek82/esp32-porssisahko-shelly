@@ -166,6 +166,9 @@ static void step_touch(void)
     snprintf(msg, sizeof msg, "%d samples, x %d..%d, y %d..%d", events, events ? minx : 0, events ? maxx : 0,
              events ? miny : 0, events ? maxy : 0);
     report("touch", events > 0, events > 0 ? "PASS (owner: square under finger?)" : "FAIL no touch seen");
+    static char rmsg[48];
+    snprintf(rmsg, sizeof rmsg, "%u recovery(ies) during the touch step", (unsigned)brd_touch_recoveries());
+    report("touch_recov", true, rmsg);
     ESP_LOGI(TAG, "touch summary: %s", msg);
 }
 

@@ -70,6 +70,8 @@ esp_err_t brd_touch_init(void);
 /** Polls the controller. Returns true and the first point while touched. */
 bool brd_touch_get(uint16_t *x, uint16_t *y);
 uint8_t brd_touch_i2c_addr(void); /* detected address (0x5D or 0x14), 0 if none */
+/** Number of I2C bus recoveries done by brd_touch_get() since boot (0 = never needed). */
+uint32_t brd_touch_recoveries(void);
 
 /* ---- HW self test ------------------------------------------------------- */
 /** Blocking, about 1 minute. Logs a PASS/FAIL line per step. Returns the number of failed steps. */
