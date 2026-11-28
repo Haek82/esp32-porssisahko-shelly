@@ -88,7 +88,22 @@ Current price P (c/kWh). Asetukset -> plug -> AUTO:
 - [ ] Reboot (power-cycle): the window is still stored; with the clock not yet valid the screen stays on until SNTP is up.
 - [ ] Window across midnight (22:00-07:00): at 23:59 and 00:01 dark after 60 s idle, at 07:00 on again.
 
-## 11. Numbers to note (hand to T00)
+## 11. Review fixes (T14) and price backfill (T15)
+
+Verified on 2026-11-28 (HW-4, HW-5) where marked [x].
+
+- [x] Shelly key protection: on the setup page change the server and leave the key empty → "Testaa yhteys" says "Valtuutusavain puuttuu", "Tallenna" marks the key field ("Palvelin vaihtui: anna valtuutusavain uudelleen"). Same server + empty key still works.
+- [x] Setup page close + immediate reopen (Asetukset → Asetussivu): reopens without delay, log `setup: setup server stopped`; the panel never freezes.
+- [ ] 5 wrong PINs: the overlay closes with "Asetussivu suljettu", log `setup page locked after 5 wrong PINs: closed`.
+- [x] Wi-Fi loss: plug cards show EI YHTEYTTÄ with "Ei Wi-Fi-yhteyttä"; after the router returns the real state comes back by itself.
+- [x] Clock fallback: boot log shows `time set from HTTP Date header` (before SNTP) and then `time set by SNTP`.
+- [ ] AUTO paused: before the clock is set or with no price for now, an AUTO card shows the yellow "AUTO keskeytetty: ei kelloa / ei hintaa" and the plug does not switch.
+- [x] Quiet logs: no `POST … -> 200` line every 10 s; Shelly WARN lines only on errors.
+- [x] Price backfill: after boot the log shows `prices: backfilled 4 slot(s) before <dd.mm.> 01:00` and Hinnat has data for 00:00–01:00 today (5 slots on some DST days; later hourly fetches log nothing).
+- [ ] Splash with 0 plugs and no prices: the main view appears after 90 s.
+- [ ] DST chart: check on 29 Mar 2027 (23 h day) or 31 Oct 2027 (25 h day), or with the t7 UI demo and a fake clock.
+
+## 12. Numbers to note (hand to T00)
 
 | When | Log line | Value |
 |---|---|---|

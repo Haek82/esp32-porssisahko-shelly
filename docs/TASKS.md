@@ -17,6 +17,7 @@ Orchestrator: T00 (Claude Opus 5.5). Each task is done by one agent; the model i
 | HW | Flash + hardware tests with the owner (COM ports) | T00 + owner | T9 | 3 | done (2026-11-28) |
 | T13 | Night mode (Yötila): scheduled backlight off, touch-to-wake, Näyttö dialog | Sonnet | HW-2 | 5 | done |
 | T14 | Review fixes (T12 findings 1–15; owner: keep state when no price/clock, keep 8-digit AP password) | Opus | T12 | 6 | done |
+| T15 | Price backfill: today's first local hour via v2/price.json (owner report) | Sonnet | HW-4 | 7 | done |
 | T11 | README, BUILD.md, USER_GUIDE.md | Haiku | T9 | 4 | done |
 | T12 | Final review incl. security of setup page and secrets | Opus | all | 4 | done |
 
@@ -49,3 +50,4 @@ Orchestrator: T00 (Claude Opus 5.5). Each task is done by one agent; the model i
 - **Still to check on HW:** touch recovery under a real stuck bus (not reproduced since), reboot keeps settings, Wi-Fi loss + return, tomorrow's prices after 14:00, plan strip over midnight.
 - **HW-3 (2026-11-28, owner + T00, COM11), firmware 3595018:** night mode verified by the owner: dark after 60 s idle inside the window, first touch wakes without pressing, settings saved. Found on the panel: double-encoded Finnish text from T13's edit (two variants: `Ã¤` and the C1-control form of the en dash) — fixed in 73125cf/3595018; `tools\test.ps1` now fails on both forms.
 - **HW-4 (2026-11-28, owner + T00, COM11), firmware 349bb62 (all review fixes):** owner: all works. Log: Wi-Fi loss → plugs offline, auto-reconnect and polling resumed; setup page close/reopen clean (server stopped by helper task); connection test + save + restart OK; clock set from the HTTP Date header first, then SNTP 3 s later; no errors except the expected connect failures during the Wi-Fi outage and the benign empty core-dump notice at boot.
+- **HW-5 (2026-11-28, owner + T00, COM11), firmware 2ce62da:** owner reported no data for 00:00–01:00 today (API list starts at 00:00 CET = 01:00 Finnish time; the store is RAM-only, so the previous day's slots were gone after restarts). Fixed by T15: after each fetch, missing slots from local midnight are fetched from v2/price.json. Boot log: `prices: backfilled 4 slot(s) before 28.11. 01:00`.
