@@ -13,17 +13,23 @@
 #define CH_H 228
 #define OBJ_Y 206                 /* chart object: from here to the tab bar */
 #define SEL_MS 3000
+#define MAX_COLS 50               /* two local days of 25 h (DST end) */
 
+/* Columns are real hours starting at local midnight today: a local day has 23, 24 or 25 of them on
+ * DST-change days, so column i starts at m0 + i * 3600 s (Finnish offsets are whole hours) and is
+ * labelled with its real local hour. The now-marker and the plan strip are placed by time. */
 typedef struct {
-    int      hours;               /* 24 or 48 */
-    float    avg[48];             /* hourly mean, NAN = none */
+    int      hours;               /* columns shown: today, or today + tomorrow */
+    int      today;               /* columns of today (23..25); tomorrow starts at this column */
+    float    avg[MAX_COLS];       /* hourly mean, NAN = none */
+    uint8_t  lab[MAX_COLS];       /* local hour of the column start */
     int      cur_h;               /* current hour column, -1 if outside */
-    int      now_min;             /* minutes since local midnight (marker) */
+    int      now_min;             /* real minutes since local midnight (marker) */
     float    maxp;
     bool     have_plug, is_auto, plan_known;
     float    low, high;
-    int8_t   plan[192];           /* per 15-min slot: -1 none/past, 0 off, 1 on */
-    uint8_t  past[192];           /* slot ended before now */
+    int8_t   plan[MAX_COLS * 4];  /* per 15-min slot: -1 none/past, 0 off, 1 on */
+    uint8_t  past[MAX_COLS * 4];  /* slot ended before now */
     int      sel;                 /* selected hour column or -1 */
 } chart_t;
 
@@ -82,8 +88,9 @@ static void chart_draw(lv_event_t *e)
         lv_color_t col = i == c->cur_h ? UI_COL_WHITE : ui_price_color(v);
         ui_d_rect(l, col, (c->cur_h >= 0 && i < c->cur_h) ? LV_OPA_40 : LV_OPA_COVER, x0, top, x1, CH_Y + CH_H - 1, 0);
     }
-    if (hours == 48) {
-        int x = CH_X + 24 * CH_W / hours;
+    const bool tomorrow = hours > c->today;
+    if (tomorrow) {
+        int x = CH_X + c->today * CH_W / hours;
         ui_d_rect(l, lv_color_hex(0x505050), LV_OPA_COVER, x - 1, CH_Y, x, CH_Y + CH_H + 26, 0);
     }
 
@@ -132,14 +139,17 @@ static void chart_draw(lv_event_t *e)
     int nx = CH_X + (int)((int64_t)c->now_min * CH_W / (hours * 60));
     ui_d_rect(l, UI_COL_WHITE, LV_OPA_COVER, nx - 1, sy - 3, nx, sy + sh + 2, 0);
 
-    /* hour labels and day names */
-    for (int i = 0; i < hours; i += 3) {
-        snprintf(b, sizeof b, "%02d", i % 24);
-        ui_d_text(l, UI_FONT_14, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, CH_X + i * CH_W / hours + (i == 24 ? 6 : 2), sy + sh + 22, 30, b);
+    /* hour labels (every third local hour, a repeated hour at DST end only once) and day names */
+    for (int i = 0; i < hours; i++) {
+        if (c->lab[i] % 3 != 0 || (i > 0 && c->lab[i] == c->lab[i - 1])) {
+            continue;
+        }
+        snprintf(b, sizeof b, "%02d", c->lab[i]);
+        ui_d_text(l, UI_FONT_14, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, CH_X + i * CH_W / hours + (i == c->today ? 6 : 2), sy + sh + 22, 30, b);
     }
     ui_d_text(l, UI_FONT_14, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, CH_X + 2, sy + sh + 44, 120, "t\xC3\xA4n\xC3\xA4\xC3\xA4n");
-    if (hours == 48) {
-        ui_d_text(l, UI_FONT_14, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, CH_X + 24 * CH_W / hours + 6, sy + sh + 44, 140, "huomenna");
+    if (tomorrow) {
+        ui_d_text(l, UI_FONT_14, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, CH_X + c->today * CH_W / hours + 6, sy + sh + 44, 140, "huomenna");
     } else {
         ui_d_text(l, UI_FONT_14, UI_COL_GREY, LV_TEXT_ALIGN_RIGHT, CH_X + CH_W, sy + sh + 44, 300, "huomisen hinnat n. klo 14");
     }
@@ -158,7 +168,7 @@ static void chart_draw(lv_event_t *e)
             px = CH_X + CH_W - pw;
         }
         ui_d_frame(l, UI_COL_WHITE, 2, px, CH_Y + 6, px + pw - 1, CH_Y + 6 + ph - 1, 8, true);
-        snprintf(b, sizeof b, "%s %02d:00", i >= 24 ? "huom" : "klo", i % 24);
+        snprintf(b, sizeof b, "%s %02d:00", i >= c->today ? "huom" : "klo", c->lab[i]);
         ui_d_text(l, UI_FONT_18, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, px + 12, CH_Y + 32, 150, b);
         if (!isnan(c->avg[i])) {
             char f[16];
@@ -281,19 +291,28 @@ static void chart_data(const app_snapshot_t *s, chart_t *c)
         return;
     }
     const ps_utc_t now = s->now;
-    const ps_utc_t m0 = ui_local_midnight(now, 0), m1 = ui_local_midnight(now, 1);
-    pr_hourly(&s->prices, m0, 24, c->avg);
-    pr_hourly(&s->prices, m1, 24, c->avg + 24);
+    const ps_utc_t m0 = ui_local_midnight(now, 0), m1 = ui_local_midnight(now, 1), m2 = ui_local_midnight(now, 2);
+    int n0 = (int)((m1 - m0) / 3600), n1 = (int)((m2 - m1) / 3600);   /* 23, 24 or 25 */
+    if (n0 < 1 || n0 > MAX_COLS / 2 || n1 < 1 || n1 > MAX_COLS / 2) {
+        return;   /* not a plausible local day: draw nothing rather than garbage */
+    }
+    c->today = n0;
+    pr_hourly(&s->prices, m0, n0 + n1, c->avg);   /* m1 == m0 + n0 h: one run of real hours */
     bool tomorrow = false;
-    for (int i = 24; i < 48; i++) {
+    for (int i = n0; i < n0 + n1; i++) {
         if (!isnan(c->avg[i])) {
             tomorrow = true;
         }
     }
-    c->hours = tomorrow ? 48 : 24;
+    c->hours = tomorrow ? n0 + n1 : n0;
+    for (int i = 0; i < c->hours; i++) {
+        struct tm lt;
+        ui_local_tm(m0 + (ps_utc_t)i * 3600, &lt);
+        c->lab[i] = (uint8_t)lt.tm_hour;
+    }
     c->cur_h = (int)((now - m0) / 3600);
-    if (c->cur_h > 23) {
-        c->cur_h = 23;
+    if (c->cur_h > n0 - 1) {
+        c->cur_h = n0 - 1;
     }
     c->now_min = (int)((now - m0) / 60);
     float mx = 20;
@@ -308,7 +327,7 @@ static void chart_data(const app_snapshot_t *s, chart_t *c)
     c->have_plug = ps != UI_PS_NONE;
     for (int j = 0; j < c->hours * 4; j++) {
         c->plan[j] = -1;
-        ps_utc_t st = j < 96 ? m0 + (ps_utc_t)PS_SLOT_SEC * j : m1 + (ps_utc_t)PS_SLOT_SEC * (j - 96);
+        ps_utc_t st = m0 + (ps_utc_t)PS_SLOT_SEC * j;
         c->past[j] = st + PS_SLOT_SEC <= now;
     }
     if (c->have_plug) {
@@ -324,7 +343,7 @@ static void chart_data(const app_snapshot_t *s, chart_t *c)
             int8_t *pl = ui_plan_buf();
             ctl_plan(cp->mode, &cp->thr, &s->plug[p].ctl, ps == UI_PS_ON, &s->prices, now, pl);
             for (int j = 0; j < c->hours * 4; j++) {
-                ps_utc_t st = j < 96 ? m0 + (ps_utc_t)PS_SLOT_SEC * j : m1 + (ps_utc_t)PS_SLOT_SEC * (j - 96);
+                ps_utc_t st = m0 + (ps_utc_t)PS_SLOT_SEC * j;
                 int idx = pr_index_at(&s->prices, st);
                 if (idx >= 0) {
                     c->plan[j] = pl[idx];

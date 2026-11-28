@@ -5,7 +5,9 @@
  * "I2C read error" lines, no recovery; seen on the board in the first self-test run). brd_touch_get()
  * counts consecutive read errors; after RECOVER_AFTER_ERRORS of them (and at most every RECOVER_MIN_MS)
  * it resets the I2C bus, hard-resets the GT911 through IO1, re-probes 0x5D/0x14 and re-creates the
- * driver handle. One WARN line per recovery; the driver's own error logs are muted during a streak. */
+ * driver handle. One WARN line per recovery; the driver's own error logs are muted during a streak.
+ * Back-off: recoveries that are not followed by a good read come ever further apart (2 s, 4 s, 8 s ...
+ * up to RECOVER_MAX_MS), so a dead touch chip does not keep the bus busy; one good read resets it. */
 #include "brd.h"
 #include "brd_priv.h"
 
@@ -21,6 +23,7 @@
 
 #define RECOVER_AFTER_ERRORS 10
 #define RECOVER_MIN_MS 2000
+#define RECOVER_MAX_MS 60000
 #define GT911_REG_STATUS 0x814E
 
 static const char *TAG = "brd_touch";
@@ -30,6 +33,7 @@ static uint8_t s_addr;
 static uint32_t s_err_run;       /* consecutive read errors */
 static uint32_t s_recoveries;
 static int64_t s_last_recover_us = -((int64_t)RECOVER_MIN_MS * 1000);
+static uint32_t s_gap_ms = RECOVER_MIN_MS;   /* time before the next recovery; doubles while they fail */
 static bool s_muted;
 
 /* The driver logs an E line per failed read (thousands per second in a stuck state): mute its tags
@@ -143,6 +147,8 @@ static void recover(void)
 {
     s_last_recover_us = esp_timer_get_time();
     s_recoveries++;
+    const uint32_t gap = s_gap_ms;
+    s_gap_ms = s_gap_ms >= RECOVER_MAX_MS / 2 ? RECOVER_MAX_MS : s_gap_ms * 2;   /* reset by a good read */
     const uint32_t errs = s_err_run;
     s_err_run = 0;
     drv_logs(true);
@@ -156,9 +162,9 @@ static void recover(void)
     if (e == ESP_OK) {
         e = create_handle();
     }
-    ESP_LOGW(TAG, "touch recovery #%u after %u read errors: bus reset %s, GT911 %s (0x%02X)", (unsigned)s_recoveries,
-             (unsigned)errs, eb == ESP_OK ? "ok" : esp_err_to_name(eb), e == ESP_OK ? "back" : esp_err_to_name(e),
-             s_addr);
+    ESP_LOGW(TAG, "touch recovery #%u after %u read errors (back-off %u s): bus reset %s, GT911 %s (0x%02X)",
+             (unsigned)s_recoveries, (unsigned)errs, (unsigned)(gap / 1000), eb == ESP_OK ? "ok" : esp_err_to_name(eb),
+             e == ESP_OK ? "back" : esp_err_to_name(e), s_addr);
     if (e == ESP_OK) {
         drv_logs(false);
     }
@@ -168,7 +174,7 @@ bool brd_touch_get(uint16_t *x, uint16_t *y)
 {
     if (!s_tp) {
         /* init failed or a recovery did not bring the chip back: retry at the normal rate */
-        if (brd_i2c_bus() && esp_timer_get_time() - s_last_recover_us >= (int64_t)RECOVER_MIN_MS * 1000) {
+        if (brd_i2c_bus() && esp_timer_get_time() - s_last_recover_us >= (int64_t)s_gap_ms * 1000) {
             recover();
         }
         return false;
@@ -178,7 +184,7 @@ bool brd_touch_get(uint16_t *x, uint16_t *y)
             drv_logs(true);
         }
         if (s_err_run >= RECOVER_AFTER_ERRORS &&
-            esp_timer_get_time() - s_last_recover_us >= (int64_t)RECOVER_MIN_MS * 1000) {
+            esp_timer_get_time() - s_last_recover_us >= (int64_t)s_gap_ms * 1000) {
             recover();
         }
         return false;
@@ -187,6 +193,7 @@ bool brd_touch_get(uint16_t *x, uint16_t *y)
         s_err_run = 0;
         drv_logs(false);
     }
+    s_gap_ms = RECOVER_MIN_MS;   /* the chip answers: the next problem starts the back-off afresh */
     esp_lcd_touch_point_data_t pt[1];
     uint8_t n = 0;
     if (esp_lcd_touch_get_data(s_tp, pt, &n, 1) != ESP_OK || n == 0) {

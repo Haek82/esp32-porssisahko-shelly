@@ -20,8 +20,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/sockets.h"
+#include "sdkconfig.h"
 
 #include "net.h"
+#include "ps_json.h"
 #include "set.h"
 #include "set_nvs.h"
 #include "sh.h"
@@ -35,6 +38,12 @@ static const char *TAG = "setup";
 #define PIN_CMP_LEN    8
 #define RESTART_MS     1500
 #define PORTAL_URL     "http://192.168.4.1/"
+#define AP_NET         0xC0A80400u   /* 192.168.4.0/24: the SoftAP's own subnet (net_ap_start default) */
+#define AP_MASK        0xFFFFFF00u
+#define BODY_MAX_TIMEOUTS 2          /* consecutive recv timeouts (recv_wait_timeout each) before 408 */
+#define BODY_DEADLINE_MS  15000      /* the whole body must arrive within this time */
+#define JSON_MAX_DEPTH    16         /* our bodies nest 3 deep; keeps cJSON recursion small */
+#define STOP_WAIT_MS      2000       /* app_setup_start waits at most this long for a previous stop */
 
 /* The page is embedded with EMBED_TXTFILES "web/setup.html" (a NUL is appended). */
 extern const uint8_t setup_html_start[] asm("_binary_setup_html_start");
@@ -49,6 +58,7 @@ static int s_wrong;
 static bool s_locked;
 static volatile bool s_saved;         /* a save succeeded: refuse further saves until the restart */
 static esp_timer_handle_t s_restart_timer;
+static volatile bool s_stopping;      /* a helper task is running httpd_stop() on the old server */
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -172,9 +182,46 @@ static esp_err_t send_error(httpd_req_t *req, const char *status, const char *co
     return send_json_str(req, status, buf);
 }
 
+/* AP mode has no PIN, so the API is only for phones joined to the setup AP (192.168.4.0/24). While
+ * the page tests the entered Wi-Fi, the station is also on the home network and port 80 can be
+ * reached there: those clients are refused. IPv4 and IPv4-mapped IPv6 peers; anything else fails. */
+static bool peer_in_ap_subnet(httpd_req_t *req)
+{
+    int fd = httpd_req_to_sockfd(req);
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof ss;
+    memset(&ss, 0, sizeof ss);
+    if (fd < 0 || getpeername(fd, (struct sockaddr *)&ss, &sl) != 0) {
+        return false;
+    }
+    uint32_t a;
+    if (ss.ss_family == AF_INET) {
+        a = ntohl(((const struct sockaddr_in *)&ss)->sin_addr.s_addr);
+#if CONFIG_LWIP_IPV6
+    } else if (ss.ss_family == AF_INET6) {
+        const uint8_t *b = ((const struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
+        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        if (memcmp(b, mapped, sizeof mapped) != 0) {
+            return false;
+        }
+        a = ((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) | b[15];
+#endif
+    } else {
+        return false;
+    }
+    return (a & AP_MASK) == AP_NET;
+}
+
 /* Returns true when the call may proceed; otherwise a 403 was sent. */
 static bool authorize(httpd_req_t *req)
 {
+    if (s_ap && !peer_in_ap_subnet(req)) {
+        if (req->method == HTTP_POST) {
+            httpd_sess_trigger_close(req->handle, httpd_req_to_sockfd(req));
+        }
+        send_json_str(req, "403 Forbidden", "{\"ok\":false,\"error\":\"network\"}");
+        return false;
+    }
     int left;
     auth_t a = check_auth(req, &left);
     if (a == AUTH_OK) {
@@ -191,7 +238,13 @@ static bool authorize(httpd_req_t *req)
 }
 
 /* POST body: JSON content type only (a cross-site form or text/plain POST needs a CORS preflight
- * for application/json and is blocked), size cap MAX_BODY. Returns a parsed object or NULL (response sent). */
+ * for application/json and is blocked), size cap MAX_BODY. Returns a parsed object or NULL (response sent).
+ * A stalled upload must not hold the (single) server task: each recv waits recv_wait_timeout (10 s);
+ * after BODY_MAX_TIMEOUTS timeouts in a row, or when the whole body has not arrived within
+ * BODY_DEADLINE_MS (checked after every receive, so the handler ends within about 25 s), the request
+ * gets 408 and the connection is closed. Nesting deeper than
+ * JSON_MAX_DEPTH is rejected (400) before cJSON recurses on the 12 KB server stack (the build also
+ * sets CJSON_NESTING_LIMIT=32 for every cJSON parse, root CMakeLists.txt). */
 static cJSON *read_json_body(httpd_req_t *req)
 {
     char ct[40] = "";
@@ -215,20 +268,30 @@ static cJSON *read_json_body(httpd_req_t *req)
         return NULL;
     }
     size_t got = 0;
+    int timeouts = 0;
+    int64_t deadline = now_ms() + BODY_DEADLINE_MS;
     while (got < len) {
         int r = httpd_req_recv(req, buf + got, len - got);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < BODY_MAX_TIMEOUTS && now_ms() < deadline) {
             continue;
         }
-        if (r <= 0) {
+        if (r <= 0 || now_ms() >= deadline) {
             memset(buf, 0, len);   /* body holds secrets */
             free(buf);
-            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, NULL);
+            ESP_LOGW(TAG, "request body incomplete (%u of %u B): 408", (unsigned)got, (unsigned)len);
+            send_error(req, "408 Request Timeout", "timeout");
             return NULL;
         }
+        timeouts = 0;
         got += (size_t)r;
     }
     buf[len] = '\0';
+    if (!ps_json_nesting_ok(buf, len, JSON_MAX_DEPTH)) {
+        memset(buf, 0, len);
+        free(buf);
+        send_error(req, "400 Bad Request", "json");
+        return NULL;
+    }
     cJSON *root = cJSON_ParseWithLength(buf, len);
     memset(buf, 0, len);
     free(buf);
@@ -327,6 +390,13 @@ static void copy_str(char *dst, size_t cap, const char *src)
     }
     memcpy(dst, src, n);
     dst[n] = 0;
+}
+
+/* The stored Shelly key may be reused (empty key field) only for the stored server: otherwise a
+ * page user could send the stored key to a host of their choice. Both hosts are normalized. */
+static bool same_host(const char *normalized, const char *stored)
+{
+    return normalized[0] && stored[0] && strcasecmp(normalized, stored) == 0;
 }
 
 static void secure_free(void *p, size_t n)
@@ -632,8 +702,8 @@ static esp_err_t h_test(httpd_req_t *req)
         if (!fail) fail = "Valtuutusavain ei kelpaa";
     } else if (kin[0]) {
         copy_str(j->key, sizeof j->key, kin);
-    } else {
-        copy_str(j->key, sizeof j->key, cur->net.sh_key);
+    } else if (!fail && same_host(j->host, cur->net.sh_host)) {
+        copy_str(j->key, sizeof j->key, cur->net.sh_key);   /* stored key only for the stored host */
     }
     if (!fail && j->key[0] == '\0') {
         fail = "Valtuutusavain puuttuu";
@@ -745,10 +815,15 @@ static esp_err_t h_save(httpd_req_t *req)
     char *pin_ = calloc(1, 96);
     cJSON *err = cJSON_CreateObject();
     esp_err_t ret = ESP_OK;
+    bool nvs_locked = false;
     if (!cur || !nw || !pl || !kin || !pin_ || !err) {
         ret = send_error(req, "500 Internal Server Error", "memory");
         goto done;
     }
+    /* Held from the load to the save: the app task's set_save_plug_control (panel threshold change)
+     * cannot interleave and be lost, nor write into a half-saved configuration. CPU work only. */
+    set_nvs_lock();
+    nvs_locked = true;
     set_load(set_nvs_backend(), cur);
     *nw = *cur;
 
@@ -776,11 +851,12 @@ static esp_err_t h_save(httpd_req_t *req)
 
     /* Shelly server */
     get_str(root, "host", raw, sizeof raw, true, &tl);
-    if (tl || !sh_normalize_host(raw, nw->net.sh_host, sizeof nw->net.sh_host)) {
+    bool host_ok = !tl && sh_normalize_host(raw, nw->net.sh_host, sizeof nw->net.sh_host);
+    if (!host_ok) {
         add_err(err, &nerr, "host", "Palvelimen nimi ei kelpaa (esim. shelly-XX-eu.shelly.cloud)");
     }
 
-    /* key: empty = keep stored */
+    /* key: empty = keep stored, but only for the stored server (see same_host) */
     get_str(root, "key", kin, 400, true, &tl);
     if (tl || strlen(kin) >= SH_KEY_LEN || !key_chars_ok(kin)) {
         add_err(err, &nerr, "key", "Valtuutusavain ei kelpaa");
@@ -788,6 +864,9 @@ static esp_err_t h_save(httpd_req_t *req)
         copy_str(nw->net.sh_key, sizeof nw->net.sh_key, kin);
     } else if (nw->net.sh_key[0] == '\0') {
         add_err(err, &nerr, "key", "Valtuutusavain puuttuu");
+    } else if (host_ok && !same_host(nw->net.sh_host, cur->net.sh_host)) {
+        memset(nw->net.sh_key, 0, sizeof nw->net.sh_key);
+        add_err(err, &nerr, "key", "Palvelin vaihtui: anna valtuutusavain uudelleen");
     }
 
     /* plugs */
@@ -818,7 +897,12 @@ static esp_err_t h_save(httpd_req_t *req)
             }
         }
     }
+    if (nerr == 0 && !set_net_complete(&nw->net)) {
+        add_err(err, &nerr, "key", "Valtuutusavain puuttuu");   /* safety net: ssid/host/key checked above */
+    }
     if (nerr > 0) {
+        set_nvs_unlock();   /* never hold the NVS lock while sending (a slow client blocks up to 10 s) */
+        nvs_locked = false;
         cJSON *o = cJSON_CreateObject();
         if (o) {
             cJSON_AddBoolToObject(o, "ok", false);
@@ -830,12 +914,24 @@ static esp_err_t h_save(httpd_req_t *req)
         goto done;
     }
 
+    /* Everything is validated above. Plugs first: if that write fails nothing has changed; the net
+     * blob (the one that decides whether the panel can reach Wi-Fi and Shelly) is written last. */
     const set_backend_t *b = set_nvs_backend();
-    if (set_save_net(b, &nw->net) != PS_OK || set_save_plugs(b, nw) != PS_OK) {
-        ESP_LOGE(TAG, "save failed");
+    ps_err_t pe = set_save_plugs(b, nw);
+    if (pe == PS_OK) {
+        pe = set_save_net(b, &nw->net);
+    }
+    if (pe != PS_OK) {
+        set_nvs_unlock();
+        nvs_locked = false;
+        ESP_LOGE(TAG, "save failed (%d)", (int)pe);
         ret = send_error(req, "500 Internal Server Error", "save");
         goto done;
     }
+    /* Saved: the lock stays held until the restart (RESTART_MS), so a panel threshold change in that
+     * window cannot write the old plug list's index into the new plugs blob. Only NVS writers wait
+     * (the app task, at most RESTART_MS); this task takes the recursive lock again without waiting. */
+    nvs_locked = false;
     s_saved = true;
     ESP_LOGI(TAG, "settings saved (%d plug(s)), restarting", np);
     ret = send_json_str(req, "200 OK", "{\"ok\":true}");
@@ -850,6 +946,9 @@ static esp_err_t h_save(httpd_req_t *req)
     }
 
 done:
+    if (nvs_locked) {
+        set_nvs_unlock();
+    }
     cJSON_Delete(root);
     cJSON_Delete(err);
     secure_free(cur, sizeof *cur);
@@ -883,6 +982,15 @@ esp_err_t app_setup_start(bool ap_mode)
 {
     if (s_httpd) {
         return ESP_OK;
+    }
+    /* The previous server may still be stopping (app_setup_stop is asynchronous) and holds port 80:
+     * wait a little (normally < 200 ms), but never block the caller for long. */
+    for (int waited = 0; s_stopping && waited < STOP_WAIT_MS; waited += 100) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (s_stopping) {
+        ESP_LOGW(TAG, "previous setup server still stopping: not started");
+        return ESP_ERR_INVALID_STATE;
     }
     s_ap = ap_mode;
     s_saved = false;
@@ -922,12 +1030,32 @@ esp_err_t app_setup_start(bool ap_mode)
     return ESP_OK;
 }
 
+/* httpd_stop() sends a shutdown message and then busy-waits until the server task has left its
+ * current handler. A handler can take a while (Wi-Fi scan, a slow body up to BODY_DEADLINE_MS), so
+ * the wait runs in this short-lived helper task and never in the caller (the app task). */
+static void stop_task(void *arg)
+{
+    httpd_stop((httpd_handle_t)arg);
+    ESP_LOGI(TAG, "setup server stopped");
+    s_stopping = false;
+    vTaskDelete(NULL);
+}
+
+/* Asynchronous: the PIN is cleared at once (every /api call gets 403 from now on) and the server is
+ * stopped by stop_task. Called from one task at a time (boot / the app task). While a stop runs,
+ * app_setup_start() waits up to STOP_WAIT_MS and then fails with ESP_ERR_INVALID_STATE. */
 void app_setup_stop(void)
 {
-    if (s_httpd) {
-        httpd_stop(s_httpd);
-        s_httpd = NULL;
+    app_setup_set_pin(NULL, 0);
+    httpd_handle_t h = s_httpd;
+    if (!h) {
+        return;
+    }
+    s_httpd = NULL;
+    s_stopping = true;
+    if (xTaskCreate(stop_task, "setup_stop", 4096, h, 5, NULL) != pdPASS) {
+        httpd_stop(h);   /* no memory for the helper: stop here (bounded by the handler's own limits) */
+        s_stopping = false;
         ESP_LOGI(TAG, "setup server stopped");
     }
-    app_setup_set_pin(NULL, 0);
 }

@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/time.h>
+#include <time.h>
 
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -37,7 +40,8 @@ static SemaphoreHandle_t    s_http_mx;  /* net_https: one request at a time */
 static esp_netif_t         *s_sta_if, *s_ap_if;
 static esp_timer_handle_t   s_retry_tmr;
 static bool                 s_inited, s_wifi_started, s_sta_wanted, s_sntp_started;
-static volatile bool        s_time_ok;
+static volatile bool        s_time_ok;          /* clock set (SNTP or fallback) */
+static volatile bool        s_time_sntp;        /* SNTP has synced */
 static net_state_t          s_state = NET_OFF;
 static char                 s_ip[16];
 static bool                 s_offline_valid;
@@ -60,6 +64,7 @@ static void retry_cb(void *arg)
 static void sntp_sync_cb(struct timeval *tv)
 {
     (void)tv;
+    s_time_sntp = true;
     s_time_ok = true;
 }
 
@@ -531,16 +536,52 @@ bool net_time_valid(void)
     return s_time_ok;
 }
 
+bool net_time_sntp(void)
+{
+    return s_time_sntp;
+}
+
+esp_err_t net_time_set_fallback(int64_t utc_s)
+{
+    if (s_time_sntp) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (utc_s < 1704067200) {   /* 2024-01-01: not a plausible current time */
+        return ESP_ERR_INVALID_ARG;
+    }
+    int64_t now = (int64_t)time(NULL);
+    if (s_time_ok && now - utc_s < 2 && utc_s - now < 2) {
+        return ESP_OK;   /* already right to the header's resolution: no step */
+    }
+    struct timeval tv = {.tv_sec = (time_t)utc_s, .tv_usec = 0};
+    if (settimeofday(&tv, NULL) != 0) {
+        return ESP_FAIL;
+    }
+    s_time_ok = true;
+    return ESP_OK;
+}
+
 /* ---- HTTPS ----------------------------------------------------------------------------- */
 typedef struct {
     char   *buf;
     size_t  cap;    /* usable bytes (resp_cap - 1) */
     size_t  len;
     bool    trunc;
+    char   *date;   /* res->date */
+    size_t  date_cap;
 } rx_t;
 
 static esp_err_t http_ev(esp_http_client_event_t *ev)
 {
+    if (ev->event_id == HTTP_EVENT_ON_HEADER && ev->header_key && ev->header_value &&
+        strcasecmp(ev->header_key, "Date") == 0) {
+        rx_t *r = ev->user_data;
+        size_t n = strlen(ev->header_value);
+        if (n < r->date_cap) {
+            memcpy(r->date, ev->header_value, n + 1);
+        }
+        return ESP_OK;
+    }
     if (ev->event_id == HTTP_EVENT_ON_DATA && ev->data_len > 0) {
         rx_t *r = ev->user_data;
         size_t room = r->cap - r->len;
@@ -603,7 +644,7 @@ esp_err_t net_https(const char *method, const char *url, const char *content_typ
         timeout_ms = 10000;
     }
     xSemaphoreTake(s_http_mx, portMAX_DELAY);
-    rx_t rx = {.buf = resp, .cap = resp_cap - 1};
+    rx_t rx = {.buf = resp, .cap = resp_cap - 1, .date = res->date, .date_cap = sizeof res->date};
     esp_http_client_config_t cfg = {
         .url = url,
         .method = m,
@@ -614,6 +655,7 @@ esp_err_t net_https(const char *method, const char *url, const char *content_typ
         .event_handler = http_ev,
         .user_data = &rx,
         .keep_alive_enable = false,
+        .disable_auto_redirect = true,   /* never re-send a URL with the Shelly key elsewhere */
         .user_agent = "porssi-panel",
     };
     esp_err_t e;

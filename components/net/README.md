@@ -1,6 +1,6 @@
 # net (T8, target only)
 
-Wi-Fi station (kept connected), setup SoftAP with captive DNS, scan, SNTP and HTTPS. Contract: `include/net.h` (unchanged). Files: `src/net.c`, `src/net_dns.c`, `src/net_priv.h`.
+Wi-Fi station (kept connected), setup SoftAP with captive DNS, scan, SNTP and HTTPS. Contract: `include/net.h` (T14 added `net_time_sntp`, `net_time_set_fallback` and `net_http_result_t.date`, authorised by T00). Files: `src/net.c`, `src/net_dns.c`, `src/net_priv.h`.
 
 ## API summary
 
@@ -12,12 +12,14 @@ Wi-Fi station (kept connected), setup SoftAP with captive DNS, scan, SNTP and HT
 | `net_ap_start(ssid, cap, pass, cap)` | Setup mode, see below. `ssid_cap >= 18`, `pass_cap >= 9`. |
 | `net_sta_try(ssid, pass, timeout_ms)` / `net_sta_try_end()` | Setup mode only (state `NET_AP`, else `ESP_ERR_INVALID_STATE`). See "Connection test". |
 | `net_scan(out, max, &count)` | Blocking (about 3 s). Hidden SSIDs skipped, duplicates merged keeping the strongest, sorted strongest first. Needs Wi-Fi started (after `net_sta_start` or `net_ap_start`). Fails with a Wi-Fi error if a connect attempt is running at the same moment. |
-| `net_time_valid()` | True after the first SNTP sync callback. |
+| `net_time_valid()` | True after the first SNTP sync callback or a `net_time_set_fallback()`. |
+| `net_time_sntp()` | True after the first SNTP sync callback only. |
+| `net_time_set_fallback(utc_s)` | While SNTP has not synced: `settimeofday` (only if off by >= 2 s) and `net_time_valid()` becomes true. `ESP_ERR_INVALID_STATE` after an SNTP sync, `ESP_ERR_INVALID_ARG` before 2024. The app feeds it the price API's `Date` header. |
 | `net_https(...)` | See below. |
 
 ## States
 
-`NET_OFF` (before any start) - `NET_CONNECTING` (after `net_sta_start`, and again after every disconnect or lost IP) - `NET_CONNECTED` (IP held) - `NET_AP` (setup mode; the station reconnect logic is off). `net_offline_ms()` counts from `net_sta_start` (never had an IP) or from the last disconnect until the IP returns; 0 when connected, in AP mode and before start. The app uses it for the 120 s "go to setup mode" rule.
+`NET_OFF` (before any start) - `NET_CONNECTING` (after `net_sta_start`, and again after every disconnect or lost IP) - `NET_CONNECTED` (IP held) - `NET_AP` (setup mode; the station reconnect logic is off). `net_offline_ms()` counts from `net_sta_start` (never had an IP) or from the last disconnect until the IP returns; 0 when connected, in AP mode and before start. The app uses it for a log reminder after 120 s offline (setup mode is never entered by itself).
 
 ## Reconnect policy
 
@@ -25,7 +27,7 @@ On `STA_DISCONNECTED` (or lost IP) a one-shot esp_timer calls `esp_wifi_connect(
 
 ## SNTP
 
-`esp_netif_sntp` is started once, at the first IP: `pool.ntp.org`, then `time.google.com` (the second server needs `CONFIG_LWIP_SNTP_MAX_SERVERS=2`; without it only the pool is used). The time zone is set by the app. It keeps syncing on lwIP's default interval (1 h).
+`esp_netif_sntp` is started once, at the first IP: `pool.ntp.org`, then `time.google.com` (the second server needs `CONFIG_LWIP_SNTP_MAX_SERVERS=2`; without it only the pool is used). The time zone is set by the app. It keeps syncing on lwIP's default interval (1 h). If NTP never answers (blocked UDP 123), the app sets the clock from the HTTPS `Date` header through `net_time_set_fallback`; the next SNTP sync overrides it.
 
 ## Setup mode (`net_ap_start`)
 
@@ -43,7 +45,7 @@ SNTP / time: not started during a try. IDF's default `CONFIG_MBEDTLS_HAVE_TIME_D
 
 ## HTTPS (`net_https`)
 
-`esp_http_client` + `esp_crt_bundle_attach`; methods GET POST PUT DELETE PATCH HEAD; `content_type` (optional) and `body` (NUL-terminated string, optional); only `https://` URLs. The body is collected through the event handler into `resp` up to `resp_cap - 1` bytes and always NUL-terminated; `res->truncated` is set if more arrived, `res->status` is the HTTP status (0 without a response), `res->len` the stored bytes. Redirects are followed by the client. Return value is the `esp_err_t` of the transfer (HTTP error statuses are `ESP_OK` with `status != 200`). The timeout (default 10 s if <= 0) applies to connect and to each read. Logging: on failure one warning with `host/path` only (everything from `?` on is cut); the URL is never logged in full. Thread-safety: calls are serialised by an internal mutex, but the design is one caller (the app task); the response buffer belongs to the caller and must not be shared between concurrent calls. The key may be in the URL: never log `url` in the caller either.
+`esp_http_client` + `esp_crt_bundle_attach`; methods GET POST PUT DELETE PATCH HEAD; `content_type` (optional) and `body` (NUL-terminated string, optional); only `https://` URLs. The body is collected through the event handler into `resp` up to `resp_cap - 1` bytes and always NUL-terminated; `res->truncated` is set if more arrived, `res->status` is the HTTP status (0 without a response), `res->len` the stored bytes, `res->date` the response `Date` header ("" if missing or longer than 39 bytes). Redirects are not followed (`disable_auto_redirect`): a 3xx comes back as the status, so a URL holding the Shelly key is never re-sent to another host. Return value is the `esp_err_t` of the transfer (HTTP error statuses are `ESP_OK` with `status != 200`). The timeout (default 10 s if <= 0) applies to connect and to each read. Logging: on failure one warning with `host/path` only (everything from `?` on is cut); the URL is never logged in full. Thread-safety: calls are serialised by an internal mutex, but the design is one caller (the app task); the response buffer belongs to the caller and must not be shared between concurrent calls. The key may be in the URL: never log `url` in the caller either.
 
 ## RAM notes
 

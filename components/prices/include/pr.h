@@ -46,6 +46,14 @@ void pr_hourly(const pr_store_t *st, ps_utc_t start, int hours, float *out);
 /** "2026-11-26T22:45:00.000Z" (fraction and Z optional) -> UTC seconds. */
 bool pr_parse_iso_utc(const char *s, ps_utc_t *out);
 
+/**
+ * HTTP "Date" header in RFC 7231 IMF-fixdate form, e.g. "Sat, 28 Nov 2026 19:43:12 GMT" -> UTC
+ * seconds. Strict: English day and month names (case as in the RFC), two-digit day, " GMT" at the
+ * end, the weekday must match the date, year >= 1970. The obsolete RFC 850 / asctime forms are
+ * rejected. Used as a clock fallback before SNTP has synced.
+ */
+bool pr_parse_http_date(const char *s, ps_utc_t *out);
+
 #ifdef __cplusplus
 }
 #endif

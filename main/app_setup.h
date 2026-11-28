@@ -21,7 +21,12 @@ extern "C" {
  */
 esp_err_t app_setup_start(bool ap_mode);
 
-/** Stop the server (no-op when not running) and forget the PIN. A pending restart after a save stays armed. */
+/**
+ * Stop the server (no-op when not running) and forget the PIN. A pending restart after a save stays armed.
+ * Never blocks: the PIN is cleared at once (all /api calls 403), httpd_stop() runs in a short-lived
+ * helper task. A following app_setup_start() waits up to 2 s for that stop, then returns
+ * ESP_ERR_INVALID_STATE.
+ */
 void app_setup_stop(void);
 
 /**

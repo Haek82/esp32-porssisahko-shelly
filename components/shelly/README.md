@@ -26,7 +26,7 @@ esp_err_t sh_cloud_set(host, key, id, ch, on, &http, err, errlen);
 - URL: `https://<host>/v2/devices/api/get?auth_key=<percent-encoded key>` (and `/v2/devices/api/set/switch`), POST `application/json`, timeout 15 s.
 - All calls are serialised by a mutex and start at least 1100 ms after the end of the previous call (the cloud allows 1 request/s). A caller can block for a few seconds.
 - One 32 KB response buffer, allocated once from PSRAM (internal RAM as fallback).
-- Logging: only `POST <host><path> -> <status>`. The URL and key are never logged; the URL copy is wiped after the request.
+- Logging: only `POST <host><path> -> <status>`, at WARN for a transport error or a status other than 200, else at DEBUG (one line per poll would flood the log). The URL and key are never logged; the URL copy is wiped after the request.
 - Errors: `err` receives the Shelly text (`UNAUTHORIZED: ...`, `DEVICE_OFFLINE: ...`). HTTP 401 without an error body gives `UNAUTHORIZED`, other statuses `HTTP <code>`, transport failures `Network: <esp error>`. Return value is `ESP_OK` only for HTTP 200 (and a parsable list for get).
 - On failure `out[]` entries of the failed chunk (and later) stay `found=false` / NAN.
 

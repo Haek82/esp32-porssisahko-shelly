@@ -19,6 +19,15 @@ esp_err_t set_nvs_init(void);
 /** Backend (one NVS blob per key, nvs_commit after every put). Valid after set_nvs_init. */
 const set_backend_t *set_nvs_backend(void);
 
+/**
+ * Serialise a read-modify-write of the settings across tasks (recursive mutex, created by
+ * set_nvs_init; no-ops before that). Hold it around set_load ... set_save_* when the saved value
+ * is built from what was loaded (setup page save, set_save_plug_control from the app task).
+ * Every backend get/put takes it too. Never hold it while waiting on the network or app_lock.
+ */
+void set_nvs_lock(void);
+void set_nvs_unlock(void);
+
 #ifdef __cplusplus
 }
 #endif

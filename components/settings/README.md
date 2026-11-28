@@ -6,7 +6,7 @@ Split as in the nav-display project: a pure model plus a backend of function poi
 
 - `set.h` / `src/set.c` (pure C, host-tested): defaults, validation, load/save, masking.
 - `set_ram.h` / `src/set_ram.c` (pure C): RAM backend for host tests. Fixed table (8 keys x 1024 bytes), test hooks `fail_put`, `fail_get`, counter `puts`.
-- `set_nvs.h` / `src/set_nvs.c` (target only): NVS namespace `panel`. `set_nvs_init()` runs `nvs_flash_init` (erase + re-init on `NO_FREE_PAGES` / `NEW_VERSION_FOUND`) and opens the namespace; `set_nvs_backend()` returns the backend. Every put is followed by `nvs_commit`. Values are never logged.
+- `set_nvs.h` / `src/set_nvs.c` (target only): NVS namespace `panel`. `set_nvs_init()` runs `nvs_flash_init` (erase + re-init on `NO_FREE_PAGES` / `NEW_VERSION_FOUND`) and opens the namespace; `set_nvs_backend()` returns the backend. Every put is followed by `nvs_commit`. Values are never logged. `set_nvs_lock()` / `set_nvs_unlock()` (recursive mutex, created by `set_nvs_init`) serialise read-modify-write sequences across tasks: the setup page holds it from `set_load` to its last save, the app task around `set_save_plug_control`; every backend get/put takes it too.
 
 ## Storage format
 

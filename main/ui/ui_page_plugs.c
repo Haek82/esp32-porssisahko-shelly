@@ -129,8 +129,10 @@ static void fmt_or_dash(char *b, size_t cap, float v, const char *fmt, float sca
     }
 }
 
-/* Next-switch texts into l1 / l2. */
-static void next_text(const app_snapshot_t *s, int i, char *l1, size_t n1, char *l2, size_t n2)
+/* Next-switch texts into l1 / l2. Returns true when AUTO is suspended (no clock / no price for
+ * now): the controller then sends nothing and the plug keeps its state (owner decision), which the
+ * card says instead of a next-switch time. */
+static bool next_text(const app_snapshot_t *s, int i, char *l1, size_t n1, char *l2, size_t n2)
 {
     const set_plug_t *cp = &s->cfg.plug[i];
     ui_plug_state_t ps = ui_plug_state(s, i);
@@ -138,18 +140,23 @@ static void next_text(const app_snapshot_t *s, int i, char *l1, size_t n1, char 
     if (cp->mode != CTL_MODE_AUTO) {
         snprintf(l1, n1, "Käsiohjaus");
         snprintf(l2, n2, "ei automaattisia kytkentöjä");
-        return;
+        return false;
     }
     float price;
+    if (!s->time_valid) {
+        snprintf(l1, n1, "AUTO keskeytetty: ei kelloa");
+        snprintf(l2, n2, "tila pysyy ennallaan");
+        return true;
+    }
+    if (!pr_price_at(&s->prices, s->now, &price)) {
+        snprintf(l1, n1, "AUTO keskeytetty: ei hintaa");
+        snprintf(l2, n2, "tila pysyy ennallaan");
+        return true;
+    }
     if (ps != UI_PS_ON && ps != UI_PS_OFF) {
         snprintf(l1, n1, "Seuraava: –");
         snprintf(l2, n2, "pistorasian tila ei tiedossa");
-        return;
-    }
-    if (!s->time_valid || !pr_price_at(&s->prices, s->now, &price)) {
-        snprintf(l1, n1, "Seuraava: –");
-        snprintf(l2, n2, "hintaa ei tiedossa");
-        return;
+        return false;
     }
     int8_t *pl = ui_plan_buf();
     ctl_plan(cp->mode, &cp->thr, &s->plug[i].ctl, ps == UI_PS_ON, &s->prices, s->now, pl);
@@ -157,13 +164,14 @@ static void next_text(const app_snapshot_t *s, int i, char *l1, size_t n1, char 
     if (!nx.found) {
         snprintf(l1, n1, "Seuraava: ei muutosta");
         snprintf(l2, n2, "tunnettujen hintojen aikana");
-        return;
+        return false;
     }
     char w[16], pr[16];
     ui_fmt_when(w, sizeof w, nx.at, s->now);
     ui_fmt_price(pr, sizeof pr, nx.price);
     snprintf(l1, n1, "Seuraava: %s %s", nx.on ? "PÄÄLLE" : "POIS", w);
     snprintf(l2, n2, "hinta %s c", pr);
+    return false;
 }
 
 static void card_update(card_t *c, const app_snapshot_t *s, bool force)
@@ -175,6 +183,7 @@ static void card_update(card_t *c, const app_snapshot_t *s, bool force)
     sig = ui_hash(sig, &minute, sizeof minute);
     sig = ui_hash(sig, &s->prices_at, sizeof s->prices_at);
     sig = ui_hash(sig, &s->prices.n, sizeof s->prices.n);
+    sig = ui_hash(sig, &s->time_valid, sizeof s->time_valid);
     int sel = (s->cfg.plug_count > 1 && ui_sel_plug() == i);
     sig = ui_hash(sig, &sel, sizeof sel);
     if (!force && sig == c->sig) {
@@ -244,8 +253,9 @@ static void card_update(card_t *c, const app_snapshot_t *s, bool force)
 
     /* next switch, thresholds, override, error */
     char l1[64], l2[48];
-    next_text(s, i, l1, sizeof l1, l2, sizeof l2);
+    bool suspended = next_text(s, i, l1, sizeof l1, l2, sizeof l2);
     ui_set_text(c->next1, l1);
+    ui_set_color(c->next1, suspended ? UI_COL_YELLOW : UI_COL_WHITE);
     if (!c->compact) {
         ui_set_text(c->next2, l2);
     }

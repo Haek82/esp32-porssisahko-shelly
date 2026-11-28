@@ -53,19 +53,33 @@ void      net_sta_try_end(void);
 /** Blocking scan (about 3 s), strongest first, duplicates merged. Works in STA and AP mode. */
 esp_err_t net_scan(net_ap_info_t *out, int max, int *count);
 
-/** True once SNTP has set the clock (pool.ntp.org, time.google.com). TZ is set by the app. */
+/** True once the clock is set: by SNTP (pool.ntp.org, time.google.com) or by net_time_set_fallback.
+ *  TZ is set by the app. */
 bool net_time_valid(void);
+/** True once SNTP itself has synced (net_time_valid may already be true through the fallback). */
+bool net_time_sntp(void);
+/**
+ * Fallback clock source while SNTP has not synced (e.g. NTP blocked by the router): set the system
+ * clock to utc_s (UTC seconds, e.g. from an HTTP "Date" header) and make net_time_valid() true.
+ * The clock is only stepped when it differs by 2 s or more (the header has 1 s resolution).
+ * A later SNTP sync overrides it. ESP_ERR_INVALID_STATE once SNTP has synced (nothing changed),
+ * ESP_ERR_INVALID_ARG for a time before 2024, ESP_FAIL if settimeofday fails.
+ */
+esp_err_t net_time_set_fallback(int64_t utc_s);
 
 typedef struct {
     int    status;    /**< HTTP status, 0 if no response */
     size_t len;       /**< body bytes stored in resp (always NUL-terminated) */
     bool   truncated; /**< body did not fit */
+    char   date[40];  /**< response "Date" header as sent (e.g. "Sat, 28 Nov 2026 19:43:12 GMT"), "" if none or too long */
 } net_http_result_t;
 
 /**
  * Blocking HTTPS request with the IDF certificate bundle. body may be NULL (GET).
  * resp is caller-owned (put big buffers in PSRAM). The URL is never logged in full
  * (it may hold the Shelly auth key): only the host and path up to '?'.
+ * Redirects are not followed (a 3xx is returned as the status): a request carrying the Shelly key
+ * is never re-sent to another URL.
  */
 esp_err_t net_https(const char *method, const char *url, const char *content_type, const char *body,
                     char *resp, size_t resp_cap, net_http_result_t *res, int timeout_ms);

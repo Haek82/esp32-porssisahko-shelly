@@ -151,7 +151,8 @@ void ui_screen_set_night_window(bool in_night)
     s_night = in_night;
     if (!in_night && s_dark) {
         screen_wake();   /* window ended while dark */
-        s_swallow = false;
+        /* s_swallow is left as it is: a waking finger still down stays swallowed until release
+         * (poll_touch clears it then), so LVGL never sees that touch as a press. */
         s_last_touch_ms = esp_timer_get_time() / 1000;
     }
 }

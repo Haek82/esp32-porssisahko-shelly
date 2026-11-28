@@ -629,8 +629,8 @@ static void poll(lv_timer_t *t)
         float p;
         if (s->time_valid && pr_price_at(&s->prices, s->now, &p)) {
             s_booted = true;
-        } else if ((int64_t)(esp_timer_get_time() / 1000) - s_start_ms > SPLASH_GIVE_UP_MS && s->cfg.plug_count > 0) {
-            s_booted = true;
+        } else if ((int64_t)(esp_timer_get_time() / 1000) - s_start_ms > SPLASH_GIVE_UP_MS) {
+            s_booted = true;   /* always: Asetukset -> Asetustila must be reachable, also with 0 plugs */
         }
     }
     view_t v = s->setup_mode ? VIEW_SETUP : (s_booted ? VIEW_MAIN : VIEW_SPLASH);

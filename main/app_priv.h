@@ -20,13 +20,14 @@ extern "C" {
 #define APP_PRICE_RETRY_MS   (5 * 60 * 1000)   /* ... and after a failure */
 #define APP_POLL_MS          10000             /* plug status */
 #define APP_TICK_MS          15000             /* controller */
-#define APP_OFFLINE_SETUP_MS 120000            /* no IP this long in STA mode -> setup mode */
+#define APP_OFFLINE_LOG_MS   120000            /* no IP this long in STA mode -> log a reminder every 10 min
+                                                  (setup mode is never entered by itself) */
 #define APP_PAGE_SAVE_MS     30000             /* ui_page NVS write at most this often */
 #define APP_PIN_VALID_MS     (10 * 60 * 1000)  /* STA setup page PIN */
 #define APP_HEAP_LOG_MS      (10 * 60 * 1000)
 
 /* ---- Boot (main.c) ----------------------------------------------------------------------- */
-/** True once after app_enter_setup_mode() / the offline rule restarted the panel (RTC flag). */
+/** True once after app_enter_setup_mode() restarted the panel (RTC flag). */
 bool app_boot_take_setup_flag(void);
 /** Create the lock, the command queue and the state (secrets are not copied into it). Call
  *  before ui_start; the UI may call app_get_snapshot right after. */

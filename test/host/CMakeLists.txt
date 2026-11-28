@@ -27,6 +27,7 @@ set(CJSON_DIR "C:/esp/v5.5.4/esp-idf/components/json/cJSON" CACHE PATH "cJSON so
 add_library(cjson STATIC "${CJSON_DIR}/cJSON.c")
 target_include_directories(cjson PUBLIC "${CJSON_DIR}")
 target_compile_options(cjson PRIVATE -std=c11)
+target_compile_definitions(cjson PUBLIC CJSON_NESTING_LIMIT=32)   # same as the firmware (root CMakeLists.txt)
 
 # ---- Collect host sources from every components/**/host_sources.cmake -------
 file(GLOB_RECURSE PS_HOST_CMAKE_FILES CONFIGURE_DEPENDS "${PS_COMPONENTS}/*.cmake")

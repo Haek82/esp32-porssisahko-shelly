@@ -3,7 +3,7 @@
  *   - prices: at start and every hour (retry every 5 min), merged into the store kept across fetches
  *   - plug status every 10 s (sh_cloud_get, all plugs in one request)
  *   - controller every 15 s and right after a poll, a price update or a settings change
- *   - housekeeping: net/time fields, PIN expiry, ui_page save, heap log, offline -> setup mode
+ *   - housekeeping: net/time fields, PIN expiry, ui_page save, heap log, offline reminder in the log
  * Network calls are never made with app_lock held. The Shelly key and URLs with it are never logged. */
 #include <inttypes.h>
 #include <math.h>
@@ -54,7 +54,8 @@ static int s_poll_fail_count;
 
 /* housekeeping */
 static net_state_t s_last_net = (net_state_t)-1;
-static bool s_time_logged;
+static bool s_time_logged;          /* "time set by SNTP" logged */
+static bool s_http_time_logged;     /* "time set from HTTP Date header" logged */
 static uint8_t s_saved_page;
 static ps_time_ms_t s_page_saved_at;
 
@@ -105,6 +106,20 @@ static she_t shelly_err_kind(const char *err, int http)
     return SHE_OTHER;
 }
 
+/** Bytes of s to print so that at most max bytes are used and no UTF-8 sequence is cut. */
+static int utf8_prefix(const char *s, int max)
+{
+    int n = (int)strnlen(s, (size_t)max + 1);
+    if (n <= max) {
+        return n;
+    }
+    n = max;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) {
+        n--;   /* s[n] would start the cut-off part: back up to a character start */
+    }
+    return n;
+}
+
 /** For the poll (shelly_err and the plug cards). */
 static void shelly_err_text(char *out, size_t cap, const char *err, int http)
 {
@@ -114,7 +129,7 @@ static void shelly_err_text(char *out, size_t cap, const char *err, int http)
     case SHE_OFFLINE: snprintf(out, cap, "Shelly: laite ei ole verkossa"); break;
     default:
         if (err[0]) {
-            snprintf(out, cap, "Shelly: %.36s", err);
+            snprintf(out, cap, "Shelly: %.*s", utf8_prefix(err, 36), err);
         } else {
             snprintf(out, cap, "Shelly: HTTP %d", http);
         }
@@ -131,7 +146,7 @@ static void switch_err_text(char *out, size_t cap, const char *err, int http)
     case SHE_OFFLINE: snprintf(out, cap, "Kytkentä: laite ei ole verkossa"); break;
     default:
         if (err[0]) {
-            snprintf(out, cap, "Kytkentä epäonnistui (%.20s)", err);
+            snprintf(out, cap, "Kytkentä epäonnistui (%.*s)", utf8_prefix(err, 20), err);
         } else {
             snprintf(out, cap, "Kytkentä epäonnistui (HTTP %d)", http);
         }
@@ -164,6 +179,29 @@ static bool price_now_locked(app_state_t *st, ps_utc_t now, bool time_valid, flo
 }
 
 /* ---- Prices -------------------------------------------------------------------------------- */
+/* Clock fallback: while SNTP has not synced (e.g. NTP blocked), take the time from the price API's
+ * HTTP "Date" header (TLS-verified server, 1 s resolution). SNTP overrides it as soon as it syncs. */
+static void time_from_http_date(const char *date)
+{
+    ps_utc_t t;
+    if (net_time_sntp() || !date[0] || !pr_parse_http_date(date, &t)) {
+        return;
+    }
+    bool was_valid = net_time_valid();
+    if (net_time_set_fallback(t) != ESP_OK) {
+        return;
+    }
+    if (!s_http_time_logged) {
+        s_http_time_logged = true;
+        char b[24];
+        fmt_local(b, sizeof b, t);
+        ESP_LOGI(TAG, "time set from HTTP Date header: %s (local), SNTP not synced yet", b);
+    }
+    if (!was_valid) {
+        s_next_tick = 0;
+    }
+}
+
 static void fetch_prices(void)
 {
     net_http_result_t r = {0};
@@ -173,6 +211,9 @@ static void fetch_prices(void)
 
     esp_err_t e = net_https("GET", PRICE_URL, NULL, NULL, s_price_buf, PRICE_BUF_SIZE, &r, PRICE_TIMEOUT_MS);
     first_tls_done();
+    if (e == ESP_OK) {
+        time_from_http_date(r.date);   /* before the merge: drop_before needs the clock */
+    }
     if (e != ESP_OK) {
         snprintf(err, sizeof err, "Hintoja ei saatu (verkkovirhe)");
     } else if (r.status != 200) {
@@ -344,6 +385,7 @@ static void handle_switch(int i, bool on)
     app_lock();
     bool ok = plug_addr(i, &a);
     ctl_mode_t mode = ok ? app_state()->pub.cfg.plug[i].mode : CTL_MODE_MANUAL;
+    uint32_t gen = ok ? app_state()->gen[i] : 0;   /* as ctl_tick: settings changed during the command? */
     if (!ok && i >= 0 && i < PS_MAX_PLUGS) {
         app_state_t *st = app_state();
         if (st->pending[i] > 0) {
@@ -365,6 +407,7 @@ static void handle_switch(int i, bool on)
     float price = NAN;
     bool have_price = false;
     int8_t applied = -1;
+    bool override = false;
     app_lock();
     app_state_t *st = app_state();
     if (st->pending[i] > 0) {
@@ -374,7 +417,10 @@ static void handle_switch(int i, bool on)
         app_plug_rt_t *rt = &st->pub.plug[i];
         const set_plug_t *p = &st->pub.cfg.plug[i];
         if (e == ESP_OK) {
-            if (p->mode == CTL_MODE_AUTO) {
+            /* If the mode/thresholds changed while the command ran, ctl_settings_changed() already
+             * reset the controller state: do not turn this switch into an override of the new
+             * settings (the next tick evaluates them from scratch). */
+            if (p->mode == CTL_MODE_AUTO && gen == st->gen[i]) {
                 /* T4 rule: while nothing is applied yet, adopt the current decision first, so the
                  * manual state holds until the next threshold crossing instead of being reverted
                  * on the next tick. Without a price yet, adopt the first decisive one later. */
@@ -391,6 +437,7 @@ static void handle_switch(int i, bool on)
                 }
                 ctl_manual_switch(p->mode, &rt->ctl);
                 applied = rt->ctl.last_applied;
+                override = true;
             }
             rt->st.on = on;
             st->cmd_err[i][0] = 0;
@@ -402,13 +449,15 @@ static void handle_switch(int i, bool on)
     app_unlock();
 
     if (e == ESP_OK) {
-        if (mode == CTL_MODE_AUTO) {
+        if (override) {
             if (have_price) {
                 ESP_LOGI(TAG, "  -> done; override until the next crossing (price %.2f c, last applied %d)", price,
                          applied);
             } else {
                 ESP_LOGI(TAG, "  -> done; override (no price yet)");
             }
+        } else if (mode == CTL_MODE_AUTO) {
+            ESP_LOGI(TAG, "  -> done; control settings changed meanwhile: no override, re-evaluated");
         } else {
             ESP_LOGI(TAG, "  -> done");
         }
@@ -523,7 +572,9 @@ static void handle_save_ctl(int i)
     if (!ok) {
         return;
     }
+    set_nvs_lock();   /* read-modify-write of the plugs blob; the setup page's save holds it too */
     ps_err_t pe = set_save_plug_control(set_nvs_backend(), i, mode, &thr);
+    set_nvs_unlock();
     if (pe != PS_OK) {
         app_lock();
         snprintf(app_state()->cmd_err[i], sizeof app_state()->cmd_err[i], "Asetuksen tallennus epäonnistui");
@@ -650,6 +701,9 @@ static void refresh_net(void)
         ip[0] = 0;
     }
     int8_t rssi = s_setup_mode ? 0 : net_rssi();
+    /* Wi-Fi just lost: the last polled plug states are stale and no command can be sent. Show every
+     * plug offline with the reason; the next successful poll (after reconnecting) clears it. */
+    bool lost = !s_setup_mode && s_last_net == NET_CONNECTED && ns != NET_CONNECTED;
     app_lock();
     app_state_t *st = app_state();
     st->pub.net = ns;
@@ -657,6 +711,13 @@ static void refresh_net(void)
     st->pub.rssi = rssi;
     st->pub.time_valid = net_time_valid();
     st->pub.now = (ps_utc_t)time(NULL);
+    if (lost) {
+        for (int i = 0; i < st->pub.cfg.plug_count && i < PS_MAX_PLUGS; i++) {
+            st->pub.plug[i].st.online = false;
+            snprintf(st->poll_err[i], sizeof st->poll_err[i], "%s", "Ei Wi-Fi-yhteyttä");
+            app_compose_plug(i);
+        }
+    }
     app_unlock();
 
     if (ns != s_last_net && !s_setup_mode) {
@@ -667,7 +728,7 @@ static void refresh_net(void)
         }
     }
     s_last_net = ns;
-    if (!s_time_logged && net_time_valid()) {
+    if (!s_time_logged && net_time_sntp()) {
         s_time_logged = true;
         char b[24];
         fmt_local(b, sizeof b, (ps_utc_t)time(NULL));
@@ -716,7 +777,7 @@ static void housekeeping(void)
      * "Asetustila (oma Wi-Fi)". Log a reminder every 10 min while offline. */
     static ps_time_ms_t s_next_offline_log;
     uint32_t off = net_offline_ms();
-    if (!s_setup_mode && off >= APP_OFFLINE_SETUP_MS && t >= s_next_offline_log) {
+    if (!s_setup_mode && off >= APP_OFFLINE_LOG_MS && t >= s_next_offline_log) {
         s_next_offline_log = t + 10 * 60 * 1000;
         ESP_LOGW(TAG, "no IP for %u s, still retrying Wi-Fi (setup mode only from Asetukset)", (unsigned)(off / 1000));
     }

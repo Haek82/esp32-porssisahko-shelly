@@ -2,6 +2,8 @@
 #include "set_nvs.h"
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -10,6 +12,21 @@
 static const char *TAG = "set_nvs";
 static nvs_handle_t s_h;
 static bool s_open;
+static SemaphoreHandle_t s_mtx;   /* recursive: callers may hold it around several gets/puts */
+
+void set_nvs_lock(void)
+{
+    if (s_mtx) {
+        xSemaphoreTakeRecursive(s_mtx, portMAX_DELAY);
+    }
+}
+
+void set_nvs_unlock(void)
+{
+    if (s_mtx) {
+        xSemaphoreGiveRecursive(s_mtx);
+    }
+}
 
 static ps_err_t map(esp_err_t e)
 {
@@ -28,7 +45,9 @@ static ps_err_t be_get(void *ctx, const char *key, void *buf, size_t *len)
         return PS_ERR_STATE;
     }
     size_t n = *len;
+    set_nvs_lock();
     esp_err_t e = nvs_get_blob(s_h, key, buf, &n);
+    set_nvs_unlock();
     if (e == ESP_OK) {
         *len = n;
     }
@@ -41,10 +60,12 @@ static ps_err_t be_put(void *ctx, const char *key, const void *buf, size_t len)
     if (!s_open || !key || (!buf && len)) {
         return PS_ERR_STATE;
     }
+    set_nvs_lock();
     esp_err_t e = nvs_set_blob(s_h, key, buf, len);
     if (e == ESP_OK) {
         e = nvs_commit(s_h); /* atomic: power loss keeps old or new */
     }
+    set_nvs_unlock();
     return map(e);
 }
 
@@ -54,10 +75,12 @@ static ps_err_t be_erase_all(void *ctx)
     if (!s_open) {
         return PS_ERR_STATE;
     }
+    set_nvs_lock();
     esp_err_t e = nvs_erase_all(s_h);
     if (e == ESP_OK) {
         e = nvs_commit(s_h);
     }
+    set_nvs_unlock();
     return map(e);
 }
 
@@ -65,6 +88,9 @@ static const set_backend_t s_be = { be_get, be_put, be_erase_all, NULL };
 
 esp_err_t set_nvs_init(void)
 {
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "NVS erased and re-initialised (%s)", esp_err_to_name(e));

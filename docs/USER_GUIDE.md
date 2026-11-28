@@ -15,7 +15,7 @@ Uusi paneeli käynnistyy **asetustilaan**. Näytöllä näkyy verkon nimi `Porss
 3. **Shelly Cloud.**
    - **Palvelin** näkyy Shelly-sovelluksessa samalla sivulla kuin valtuutusavain.
    - **Valtuutusavain:** avaa Shelly-sovellus, valitse **Käyttäjäasetukset** ja sieltä **Valtuutusavain pilveen**. Kopioi avain kokonaisena ja liitä se sivulle. Avain on pitkä merkkijono.
-   - Jos avain on jo tallennettu, kenttä näyttää sen peitettynä. Jätä kenttä tyhjäksi, niin tallennettu avain säilyy.
+   - Jos avain on jo tallennettu, kenttä näyttää sen peitettynä. Jätä kenttä tyhjäksi, niin tallennettu avain säilyy. Jos vaihdat palvelimen, liitä myös avain uudelleen: tallennettua avainta käytetään vain tallennetun palvelimen kanssa.
 4. **Pistorasiat.** Lisää jokainen pistorasia painikkeella **+ Lisää pistorasia** (enintään 4): anna nimi ja **laite-ID**.
    - Laite-ID löytyy Shelly-sovelluksesta: avaa laite, valitse **Asetukset** ja sieltä **Laitteen tiedot**.
    - Laite-ID on 6–23 merkkiä: kirjaimia, numeroita, `-` tai `_`.
@@ -125,6 +125,8 @@ Asetussivulle pääsee myös, kun paneeli on normaalitilassa (ei asetustilassa):
 3. Anna PIN. Viisi väärää PIN-koodia lukitsevat sivun. Avaa silloin Asetussivu uudelleen paneelilta.
 4. Kun olet valmis, paina **Sulje**. PIN-koodi raukeaa heti.
 
+Asetussivu käyttää lähiverkossa salaamatonta HTTP-yhteyttä (ei HTTPS). Avaa se siksi vain luotetussa verkossa, esimerkiksi omassa kotiverkossasi, älä vierasverkossa tai julkisessa verkossa.
+
 Tallenna muutokset painikkeella **Tallenna ja käynnistä uudelleen**, kuten ensimmäisessä käyttöönotossa. Paneeli käynnistyy uudelleen.
 
 ---
@@ -144,7 +146,7 @@ Asetustila käynnistyy **vain** ensimmäisellä käynnistyksellä tai tästä pa
 
 ## 9. Jos Wi-Fi katkeaa
 
-- Paneeli näyttää viimeisimmät hinnat ja tilat.
+- Paneeli näyttää viimeisimmät hinnat. Pistorasiakorteissa lukee **EI YHTEYTTÄ** ja **Ei Wi-Fi-yhteyttä**, koska pistorasioiden tilaa ei silloin tiedetä. Pistorasiat pysyvät siinä tilassa, jossa ne olivat.
 - Paneeli yrittää yhdistää uudelleen itse. Yrityksen väli kasvaa, enintään 30 sekuntiin.
 - Kun verkko palaa, paneeli yhdistää, päivittää hinnat ja jatkaa ohjausta.
 - Pistorasioita ei voi kytkeä, ennen kuin yhteys palaa, koska kytkentä kulkee Shelly Cloud -palvelun kautta.
@@ -161,7 +163,9 @@ Asetustila käynnistyy **vain** ensimmäisellä käynnistyksellä tai tästä pa
 | **Kytkentä: laite ei ole verkossa** | Pistorasia ei vastaa. Tarkista, että se on virrassa ja Wi-Fi-yhteydessä. Kun pistorasia palaa verkkoon, paneeli näyttää sen tilan uudelleen. |
 | **Laitetta ei löydy Shelly-tililtä** | Laite-ID on väärin tai pistorasia on toisella Shelly-tilillä. Tarkista laite-ID Shelly-sovelluksesta (laite → Asetukset → Laitteen tiedot). |
 | **Haetaan hintoja…** pitkään, tai hinnat eivät päivity | Hintoja ei saada. Tarkista Wi-Fi ja internetyhteys. Paneeli yrittää uudelleen itse (noin tunnin välein, lyhyemmin virheen jälkeen). |
-| **Haetaan aikaa…** tai **Aika ei tiedossa** | Kellonaikaa ei ole vielä asetettu. Paneeli hakee sen verkkoaikapalvelusta, kun yhteys on. Ohjaus ei tee mitään ennen kuin kellonaika on tiedossa. |
+| **Haetaan aikaa…** tai **Aika ei tiedossa** | Kellonaikaa ei ole vielä asetettu. Paneeli hakee sen verkkoaikapalvelusta, kun yhteys on. Jos verkkoaikapalvelu ei vastaa, paneeli ottaa ajan hintapalvelun vastauksesta. Ohjaus ei tee mitään ennen kuin kellonaika on tiedossa. |
+| **AUTO keskeytetty: ei kelloa** tai **AUTO keskeytetty: ei hintaa** | Kellonaikaa tai tämän hetken hintaa ei ole, joten AUTO-ohjaus ei kytke mitään. Pistorasia pysyy siinä tilassa, jossa se on. Ohjaus jatkuu itse, kun aika ja hinta ovat taas tiedossa. Tarkista internetyhteys. |
+| **Ei Wi-Fi-yhteyttä** | Paneelin Wi-Fi-yhteys on katki (luku 9). Paneeli yhdistää itse uudelleen. |
 | **Kytkentä epäonnistui (…)** | Kytkentä ei onnistunut. Kokeile uudelleen. Jos viesti toistuu, tarkista Shelly-avain ja laitteen verkkoyhteys. |
 | **Käsiohjaus voimassa seuraavaan rajaan** | Ei virhe. Pistorasia on kytketty käsin AUTO-tilassa ja pysyy siinä seuraavaan rajan ylitykseen asti (luku 3). |
 | Näyttö on pimeä | Yötila on päällä ja aika on ikkunassa. Kosketa näyttöä. Tarkista asetukset kohdasta Asetukset → Näyttö. |

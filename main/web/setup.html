@@ -92,6 +92,11 @@ function netFail() {
   render();
 }
 function pinNeeded(j) {
+  if (j && j.error === "network") {   /* setup mode: API only from the panel's own Wi-Fi (192.168.4.x) */
+    st.view = "form"; st.saveBusy = false; st.testBusy = false;
+    st.general = "Asetussivu toimii vain paneelin omassa Wi-Fi-verkossa. Yhdistä puhelin paneelin verkkoon.";
+    render(); return;
+  }
   var r = (j && j.reason) || "missing";
   st.view = "pin";
   st.saveBusy = false; st.testBusy = false;

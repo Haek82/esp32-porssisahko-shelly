@@ -17,6 +17,9 @@ time / DST never enters here.
 - `pr_parse_iso_utc` – `YYYY-MM-DDTHH:MM:SS[.fff][Z]` (also a space instead of `T`). Own days-from-civil, no
   `timegm`/`mktime`. Rejects invalid dates (leap years checked), offsets such as `+02:00`, trailing junk and
   years before 1970. The fraction is ignored.
+- `pr_parse_http_date` – HTTP `Date` header, RFC 7231 IMF-fixdate only (`Sat, 28 Nov 2026 19:43:12 GMT`):
+  English names, two-digit day, ` GMT`, weekday checked against the date, years from 1970. The app uses it to
+  set the clock from the price API response while SNTP has not synced.
 
 ## Behaviour
 

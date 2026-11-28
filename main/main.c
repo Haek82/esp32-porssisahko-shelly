@@ -1,7 +1,9 @@
 /* Pörssisähkö panel (T9): boot flow.
  *   board (+ optional self-test) -> settings -> time zone -> app state -> UI -> net
  *   -> setup mode (SoftAP + setup page) when the network settings are incomplete or the RTC flag
- *      asks for it (panel button "Asetustila" or no IP for 120 s), else station mode
+ *      asks for it (panel button Asetukset -> "Asetustila"), else station mode. Setup mode is never
+ *      entered by itself: without Wi-Fi the station keeps reconnecting and the app task only logs a
+ *      reminder after 120 s offline (APP_OFFLINE_LOG_MS).
  *   -> app task (prices, plug polling, controller; app_task.c). */
 #include <stdlib.h>
 #include <string.h>

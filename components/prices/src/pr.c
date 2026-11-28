@@ -73,6 +73,49 @@ bool pr_parse_iso_utc(const char *s, ps_utc_t *out)
     return true;
 }
 
+static bool read_name(const char **p, const char *const *names, int count, int *idx)
+{
+    for (int i = 0; i < count; i++) {
+        if (strncmp(*p, names[i], 3) == 0) {
+            *p += 3;
+            *idx = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pr_parse_http_date(const char *s, ps_utc_t *out)
+{
+    static const char *const wd[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const mon[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    if (!s || !out) return false;
+    const char *p = s;
+    int w, D, M, Y, h, mi, se;
+    if (!read_name(&p, wd, 7, &w)) return false;
+    if (*p++ != ',' || *p++ != ' ') return false;
+    if (!read_digits(&p, 2, &D)) return false;
+    if (*p++ != ' ') return false;
+    if (!read_name(&p, mon, 12, &M)) return false;
+    M++;
+    if (*p++ != ' ') return false;
+    if (!read_digits(&p, 4, &Y)) return false;
+    if (*p++ != ' ') return false;
+    if (!read_digits(&p, 2, &h)) return false;
+    if (*p++ != ':') return false;
+    if (!read_digits(&p, 2, &mi)) return false;
+    if (*p++ != ':') return false;
+    if (!read_digits(&p, 2, &se)) return false;
+    if (strcmp(p, " GMT") != 0) return false;
+    if (Y < 1970 || D < 1 || D > days_in_month(Y, M)) return false;
+    if (h > 23 || mi > 59 || se > 59) return false;
+    int64_t days = days_from_civil(Y, M, D);
+    if ((int)((days + 4) % 7) != w) return false;   /* 1970-01-01 was a Thursday */
+    *out = days * 86400 + h * 3600 + mi * 60 + se;
+    return true;
+}
+
 /* ---- store -------------------------------------------------------------- */
 
 void pr_init(pr_store_t *st)

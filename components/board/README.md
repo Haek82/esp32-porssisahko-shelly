@@ -12,7 +12,7 @@ Copied from esp32-nav-display and trimmed: no microSD, CAN or buzzer. ESP-IDF 5.
 | I2C | `brd_i2c_init()`, `brd_i2c_bus()` (shared bus, SDA 8 / SCL 9) |
 | IO extension 0x24 | `brd_ioext_init/set/get/adc_read`, `brd_backlight_set(0..100)`, `brd_backlight_get()` |
 | LCD | `brd_lcd_init()`, `brd_lcd_panel()`, `brd_lcd_draw(x0,y0,x1,y1,rgb565*)`, `brd_lcd_fill(x,y,w,h,c)`, `BRD_RGB565(r,g,b)` |
-| Touch | `brd_touch_init()`, `brd_touch_get(&x,&y)` (polling, true while touched), `brd_touch_i2c_addr()` |
+| Touch | `brd_touch_init()`, `brd_touch_get(&x,&y)` (polling, true while touched; recovers a stuck bus/GT911 by itself after 10 read errors, retries back off 2 s → 60 s until a read works), `brd_touch_i2c_addr()` |
 | Self-test | `brd_selftest_run()` |
 
 Notes:

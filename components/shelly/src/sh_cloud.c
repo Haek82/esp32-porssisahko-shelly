@@ -136,7 +136,13 @@ static esp_err_t call(const char *host_in, const char *key, const char *path, co
     free(url);
 
     *http_status = res.status;
-    ESP_LOGI(TAG, "POST %s%s -> %d (%u bytes)", host, path, res.status, (unsigned)res.len);
+    /* every 10 s while polling: only problems are worth a line at the default level */
+    if (e != ESP_OK || res.status != 200) {
+        ESP_LOGW(TAG, "POST %s%s -> %d (%u bytes)%s%s", host, path, res.status, (unsigned)res.len,
+                 e != ESP_OK ? ", " : "", e != ESP_OK ? esp_err_to_name(e) : "");
+    } else {
+        ESP_LOGD(TAG, "POST %s%s -> %d (%u bytes)", host, path, res.status, (unsigned)res.len);
+    }
 
     if (e != ESP_OK) {
         char msg[48];
