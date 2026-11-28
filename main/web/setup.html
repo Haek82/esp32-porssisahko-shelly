@@ -127,7 +127,8 @@ function scan() {
 }
 
 /* ---- view helpers ---- */
-function fieldErr(k) { return st.errors[k] ? h("div", { class: "err", role: "alert", text: st.errors[k] }) : null; }
+/* Always returns a node (callers use appendChild directly): an empty span when the field has no error. */
+function fieldErr(k) { return st.errors[k] ? h("div", { class: "err", role: "alert", text: st.errors[k] }) : h("span"); }
 function val(id) { var e = document.getElementById(id); return e ? e.value : ""; }
 
 function currentNet() {
@@ -253,7 +254,7 @@ function renderForm() {
   app.appendChild(h("button", { type: "button", class: "btn", id: "test", disabled: st.testBusy || st.saveBusy,
     text: st.testBusy ? "Testataan…" : "Testaa yhteys", onclick: doTest }));
   var rb = resultsBox(); if (rb) app.appendChild(rb);
-  app.appendChild(generalBox);
+  if (generalBox) app.appendChild(generalBox);
   app.appendChild(h("button", { type: "button", class: "btn primary", id: "save", disabled: st.saveBusy || st.testBusy,
     text: st.saveBusy ? "Tallennetaan…" : "Tallenna ja käynnistä uudelleen", onclick: doSave }));
   renderNets();

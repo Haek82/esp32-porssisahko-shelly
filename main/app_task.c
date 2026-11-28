@@ -684,19 +684,14 @@ static void housekeeping(void)
         app_log_heap("periodic");
     }
 
-    /* Owner rule: never locked out. No IP for 120 s -> setup mode (not while a command waits). */
-    if (!s_setup_mode && net_offline_ms() >= APP_OFFLINE_SETUP_MS) {
-        bool busy = uxQueueMessagesWaiting(app_queue()) > 0;
-        app_lock();
-        for (int i = 0; i < PS_MAX_PLUGS; i++) {
-            busy = busy || app_state()->pending[i] > 0;
-        }
-        app_unlock();
-        if (!busy) {
-            ESP_LOGW(TAG, "no IP for %u s: switching to setup mode", (unsigned)(net_offline_ms() / 1000));
-            save_ui_page(true);
-            app_restart_into_setup();
-        }
+    /* Owner decision (2026-11-28): never enter setup mode by itself. Without an IP the station keeps
+     * reconnecting (net backoff up to 30 s); setup mode only on first boot or from Asetukset ->
+     * "Asetustila (oma Wi-Fi)". Log a reminder every 10 min while offline. */
+    static ps_time_ms_t s_next_offline_log;
+    uint32_t off = net_offline_ms();
+    if (!s_setup_mode && off >= APP_OFFLINE_SETUP_MS && t >= s_next_offline_log) {
+        s_next_offline_log = t + 10 * 60 * 1000;
+        ESP_LOGW(TAG, "no IP for %u s, still retrying Wi-Fi (setup mode only from Asetukset)", (unsigned)(off / 1000));
     }
 }
 
