@@ -58,12 +58,12 @@ Current price P (c/kWh). Asetukset -> plug -> AUTO:
 - [ ] Optional (wrong key): not tested on the device unless the owner wants to; expected log `Shelly poll failed: UNAUTHORIZED ...`
       once, then at most every 5 min, cards show "Shelly: väärä avain (UNAUTHORIZED)".
 
-## 7. Wi-Fi loss -> setup mode (owner rule: never locked out)
+## 7. Wi-Fi loss (owner decision 2026-11-28: setup mode is never entered automatically)
 
-- [ ] Switch the router / access point off. Log `app: Wi-Fi lost, reconnecting`; prices and plugs stay on the screen.
-- [ ] After 120 s without IP: log `app: no IP for 120 s: switching to setup mode`, restart, `mode SETUP (requested before restart)`.
-- [ ] Setup screen shows "Peruuta" (network stored). Switch the router on again and tap "Peruuta": the panel restarts in STA mode.
-- [ ] Note: in setup mode the panel does **not** go back to the network by itself (by design, ARCHITECTURE §4).
+- [ ] Switch the router / access point off. Log `app: Wi-Fi lost, reconnecting`; prices and plugs stay on the screen, plug cards show the Shelly error.
+- [ ] After 120 s without IP: log `app: no IP for 120 s, still retrying Wi-Fi (setup mode only from Asetukset)` (repeated every 10 min). The panel stays in normal mode.
+- [ ] Switch the router on again: the panel reconnects by itself (backoff up to 30 s), prices and plug status update, AUTO control resumes.
+- [ ] Setup mode is only reachable from Asetukset → "Asetustila (oma Wi-Fi)" (or on first boot).
 
 ## 8. Setup page in STA mode (PIN)
 
