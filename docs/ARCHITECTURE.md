@@ -73,7 +73,7 @@ esp32-porssisahko-shelly/
 - `app_lock` (FreeRTOS mutex) guards the app state. The UI copies a snapshot (`app_get_snapshot`) and never holds the lock while drawing. Lock order: `app_lock` is a leaf. No network call while holding it.
 - Time zone `EET-2EEST,M3.5.0/3,M10.5.0/4`. Before SNTP is valid, prices are fetched but the controller does nothing and the UI shows "Haetaan aikaa…".
 - Prices: keep the store across fetches (drop slots older than 24 h before now). The first hour of the Finnish day comes from the previous fetch.
-- Boot: board → settings → if `set_net_complete` is false → **setup mode**. Else STA. If the station has no IP for 120 s (`net_offline_ms`), switch to setup mode automatically (owner rule: never locked out). In setup mode retry the stored network every 5 min in the background is **not** done (AP only); leaving setup mode = save on the page or tap "Peruuta" on the panel (restart).
+- Boot: board → settings → if `set_net_complete` is false → **setup mode**, else STA. **Owner decision (2026-11-28): setup mode is never entered automatically**; without Wi-Fi the station keeps reconnecting (backoff up to 30 s). Setup mode only on first boot or from Asetukset → "Asetustila (oma Wi-Fi)"; leave it by saving on the page or "Peruuta" (restart).
 - Big buffers (HTTP responses 32 KB, price JSON, snapshots) in PSRAM (`heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` or `EXT_RAM_BSS_ATTR`).
 
 ## 5. Interface contracts
