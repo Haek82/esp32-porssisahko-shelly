@@ -36,11 +36,12 @@ static lv_obj_t *b_minus[2], *b_plus[2];
 static ui_seg_t s_seg;
 static ui_sel_t s_selw;
 /* network card */
-static lv_obj_t *n_val[5], *n_dot[2];
+static lv_obj_t *n_val[5], *n_dot[2], *n_err;
 static int s_rep;
 
 /* overlay state (valid between open and the DELETE event) */
 static lv_obj_t *ov_url, *ov_pin, *ov_valid;
+static bool ov_had_pin;   /* a PIN has been shown: its disappearance means the page was closed (5 wrong PINs, expiry) */
 
 /* ---- Draft ---------------------------------------------------------------------------------- */
 static void draft_load(const app_snapshot_t *s)
@@ -133,6 +134,7 @@ static void ov_deleted(lv_event_t *e)
 {
     (void)e;
     ov_url = ov_pin = ov_valid = NULL;
+    ov_had_pin = false;
 }
 
 static void ov_close_cb(lv_event_t *e)
@@ -162,6 +164,7 @@ static void ov_info_refresh(const app_snapshot_t *s)
     }
     char b[32];
     if (s->pin[0]) {
+        ov_had_pin = true;
         size_t n = strlen(s->pin);
         if (n == 6) {
             snprintf(b, sizeof b, "%.3s %.3s", s->pin, s->pin + 3);
@@ -180,6 +183,10 @@ static void ov_info_refresh(const app_snapshot_t *s)
     } else {
         ui_set_text(ov_pin, "- - -");
         ui_set_text(ov_valid, "PIN ei käytössä");
+        if (ov_had_pin) {
+            ui_overlay_close();
+            ui_toast("Asetussivu suljettu");
+        }
     }
 }
 
@@ -452,6 +459,9 @@ void ui_settings_build(lv_obj_t *parent)
         }
         ry += 36;
     }
+    /* Shelly error reason: one line in the gap above the buttons, ends with ... when too long */
+    n_err = ui_text(parent, UI_FONT_14, UI_COL_ERR, LV_TEXT_ALIGN_LEFT, nx + 18, ny + 244, nw - 36, "");
+    lv_label_set_long_mode(n_err, LV_LABEL_LONG_DOT);
     ui_btn(parent, nx + 18, ny + 256, nw - 36, 56, UI_FONT_22, "Näyttö", UI_BTN_OUTLINE, disp_open_cb, NULL);
     ui_btn(parent, nx + 18, ny + 320, nw - 36, 56, UI_FONT_22, "Asetussivu", UI_BTN_OUTLINE, info_open_cb, NULL);
     ui_btn(parent, nx + 18, ny + 384, nw - 36, 48, UI_FONT_18, "Asetustila (oma Wi-Fi)", UI_BTN_QUIET, setup_open_cb, NULL);
@@ -486,6 +496,7 @@ static void net_update(const app_snapshot_t *s)
     } else {
         lv_obj_remove_flag(n_dot[1], LV_OBJ_FLAG_HIDDEN);
     }
+    ui_set_text(n_err, (s->cfg.plug_count > 0 && !sh && s->shelly_err[0]) ? s->shelly_err : "");
     snprintf(b, sizeof b, "%d / %d", s->cfg.plug_count, PS_MAX_PLUGS);
     ui_set_text(n_val[3], b);
     if (s->cfg.disp.night) {
@@ -506,6 +517,7 @@ void ui_settings_update(const app_snapshot_t *s, bool force)
     nsig = ui_hash(nsig, s->ip, sizeof s->ip);
     nsig = ui_hash(nsig, &s->rssi, sizeof s->rssi);
     nsig = ui_hash(nsig, &s->shelly_ok, sizeof s->shelly_ok);
+    nsig = ui_hash(nsig, s->shelly_err, sizeof s->shelly_err);
     nsig = ui_hash(nsig, &s->cfg.plug_count, sizeof s->cfg.plug_count);
     nsig = ui_hash(nsig, s->cfg.net.ssid, sizeof s->cfg.net.ssid);
     nsig = ui_hash(nsig, &s->cfg.disp, sizeof s->cfg.disp);

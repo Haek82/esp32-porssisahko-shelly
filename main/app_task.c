@@ -683,15 +683,22 @@ static void housekeeping(void)
     /* STA setup page: PIN expiry */
     if (!s_setup_mode) {
         bool expired = false;
+        bool locked = app_setup_locked();
         app_lock();
         app_state_t *st = app_state();
-        if (st->pub.pin[0] && t >= st->pub.pin_until) {
+        if (locked && !st->pub.pin[0]) {
+            locked = false;   /* already closed */
+        }
+        if (locked || (st->pub.pin[0] && t >= st->pub.pin_until)) {
             memset(st->pub.pin, 0, sizeof st->pub.pin);
             st->pub.pin_until = 0;
             expired = true;
         }
         app_unlock();
-        if (expired) {
+        if (locked) {
+            app_setup_stop();
+            ESP_LOGW(TAG, "setup page locked after 5 wrong PINs: closed");
+        } else if (expired) {
             app_setup_stop();
             ESP_LOGI(TAG, "setup page closed (PIN expired)");
         }

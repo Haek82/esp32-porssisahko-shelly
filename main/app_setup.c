@@ -66,6 +66,14 @@ void app_setup_set_pin(const char *pin, int64_t valid_until_ms)
     portEXIT_CRITICAL(&s_mux);
 }
 
+bool app_setup_locked(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    bool l = s_locked;
+    portEXIT_CRITICAL(&s_mux);
+    return l;
+}
+
 typedef enum { AUTH_OK, AUTH_MISSING, AUTH_WRONG, AUTH_LOCKED, AUTH_EXPIRED, AUTH_CLOSED } auth_t;
 
 static auth_t check_auth(httpd_req_t *req, int *left)

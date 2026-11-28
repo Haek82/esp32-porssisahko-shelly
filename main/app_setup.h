@@ -32,6 +32,9 @@ void app_setup_stop(void);
  */
 void app_setup_set_pin(const char *pin, int64_t valid_until_ms);
 
+/** True after PIN_MAX_WRONG wrong PINs, until a new PIN is set or the server is stopped. */
+bool app_setup_locked(void);
+
 #ifdef __cplusplus
 }
 #endif
