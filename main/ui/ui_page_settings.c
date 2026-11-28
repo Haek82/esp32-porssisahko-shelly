@@ -36,7 +36,7 @@ static lv_obj_t *b_minus[2], *b_plus[2];
 static ui_seg_t s_seg;
 static ui_sel_t s_selw;
 /* network card */
-static lv_obj_t *n_val[4], *n_dot[2];
+static lv_obj_t *n_val[5], *n_dot[2];
 static int s_rep;
 
 /* overlay state (valid between open and the DELETE event) */
@@ -234,6 +234,109 @@ static void setup_open_cb(lv_event_t *e)
     ui_btn(pn, 250, 250, 320, 60, UI_FONT_22, "Käynnistä uudelleen", UI_BTN_PRIMARY, ov_enter_setup_cb, NULL);
 }
 
+/* ---- Näyttö (night mode) dialog ------------------------------------------------------------- */
+static set_disp_t s_dd;                        /* draft while the dialog is open */
+static lv_obj_t *d_val[2], *d_lbl[2], *d_minus[2], *d_plus[2];
+static ui_seg_t d_seg;
+
+static void d_deleted(lv_event_t *e)
+{
+    (void)e;
+    d_val[0] = d_val[1] = d_lbl[0] = d_lbl[1] = NULL;
+    d_minus[0] = d_minus[1] = d_plus[0] = d_plus[1] = NULL;
+}
+
+static void d_fmt(char *b, size_t cap, uint16_t min)
+{
+    snprintf(b, cap, "%02u:%02u", (unsigned)(min / 60), (unsigned)(min % 60));
+}
+
+static void d_refresh(void)
+{
+    if (!d_val[0]) {
+        return;
+    }
+    bool en = s_dd.night;
+    ui_seg_set(&d_seg, en ? 0 : 1, true);
+    uint16_t v[2] = {s_dd.off_min, s_dd.on_min};
+    for (int k = 0; k < 2; k++) {
+        char b[8];
+        d_fmt(b, sizeof b, v[k]);
+        ui_set_text(d_val[k], b);
+        ui_set_color(d_val[k], en ? UI_COL_WHITE : UI_COL_GREY);
+        ui_set_color(d_lbl[k], en ? UI_COL_LGREY : UI_COL_GREY);
+        ui_btn_set(d_minus[k], UI_BTN_DIM, en);
+        ui_btn_set(d_plus[k], UI_BTN_DIM, en);
+    }
+}
+
+static void d_mode_cb(lv_event_t *e)
+{
+    s_dd.night = ui_seg_event_idx(e) == 0;
+    d_refresh();
+}
+
+static void d_step_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    int ud = (int)(intptr_t)lv_event_get_user_data(e);
+    int key = ud >> 1, plus = ud & 1;
+    if ((code != LV_EVENT_CLICKED && code != LV_EVENT_LONG_PRESSED_REPEAT) || !s_dd.night) {
+        return;
+    }
+    uint16_t *m = key == 0 ? &s_dd.off_min : &s_dd.on_min;
+    *m = (uint16_t)((*m + (plus ? 15 : 1440 - 15)) % 1440);
+    d_refresh();
+}
+
+static void d_save_cb(lv_event_t *e)
+{
+    (void)e;
+    app_set_display(&s_dd);
+    ui_overlay_close();
+    ui_toast("Tallennettu");
+}
+
+static void d_step_build(lv_obj_t *p, int y, const char *label, int key)
+{
+    const int bx = 250;
+    d_lbl[key] = ui_text(p, UI_FONT_22, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, y + 42, 0, label);
+    void *dm = (void *)(intptr_t)(key << 1), *dp = (void *)(intptr_t)((key << 1) | 1);
+    d_minus[key] = ui_btn(p, bx, y, 68, 62, UI_FONT_30, "â", UI_BTN_DIM, d_step_cb, dm);
+    d_plus[key] = ui_btn(p, bx + 252, y, 68, 62, UI_FONT_30, "+", UI_BTN_DIM, d_step_cb, dp);
+    lv_obj_add_event_cb(d_minus[key], d_step_cb, LV_EVENT_LONG_PRESSED_REPEAT, dm);
+    lv_obj_add_event_cb(d_plus[key], d_step_cb, LV_EVENT_LONG_PRESSED_REPEAT, dp);
+    ui_box(p, bx + 80, y, 160, 62, 10, true, UI_COL_BG, 2, UI_COL_CARD_LINE);
+    d_val[key] = ui_text(p, UI_FONT_30, UI_COL_WHITE, LV_TEXT_ALIGN_CENTER, bx + 160, y + 43, 160, "");
+}
+
+static void disp_open_cb(lv_event_t *e)
+{
+    (void)e;
+    s_dd = ui_snap()->cfg.disp;
+    if (!set_disp_valid(&s_dd)) {
+        set_disp_t d = {false, 22 * 60, 7 * 60};
+        s_dd = d;
+    }
+    lv_obj_t *ov = ui_overlay_open();
+    const int w = 640, h = 500;
+    lv_obj_t *pn = ui_box(ov, 192, 50, w, h, 16, true, lv_color_hex(0x0C0E10), 2, UI_COL_LGREY);
+    lv_obj_add_event_cb(pn, d_deleted, LV_EVENT_DELETE, NULL);
+    lv_obj_add_flag(pn, LV_OBJ_FLAG_CLICKABLE);
+    ui_text(pn, UI_FONT_30, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, 30, 52, 0, "NÃ¤yttÃ¶");
+    ui_text(pn, UI_FONT_22, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 127, 0, "YÃ¶tila");
+    ui_seg_create(&d_seg, pn, 250, 90, 320, 56, d_mode_cb, NULL);
+    lv_label_set_text(lv_obj_get_child(d_seg.half[0], 0), "PÃÃLLÃ");
+    lv_label_set_text(lv_obj_get_child(d_seg.half[1], 0), "POIS");
+    d_step_build(pn, 166, "NÃ¤yttÃ¶ sammuu", 0);
+    d_step_build(pn, 244, "NÃ¤yttÃ¶ syttyy", 1);
+    ui_text(pn, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 348, 0, "Kosketus herÃ¤ttÃ¤Ã¤ nÃ¤ytÃ¶n minuutiksi.");
+    ui_text(pn, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 372, 0, "Pistorasioiden ohjaus jatkuu normaalisti myÃ¶s yÃ¶llÃ¤.");
+    ui_btn(pn, 30, h - 92, 200, 60, UI_FONT_22, "Peruuta", UI_BTN_DIM, ov_plain_close_cb, NULL);
+    ui_btn(pn, 250, h - 92, 240, 60, UI_FONT_22, "Tallenna", UI_BTN_PRIMARY, d_save_cb, NULL);
+    d_refresh();
+}
+
 /* ---- Preview strip --------------------------------------------------------------------------------- */
 static void pv_draw(lv_event_t *e)
 {
@@ -339,9 +442,9 @@ void ui_settings_build(lv_obj_t *parent)
     const int nx = 660, nw = 348, ny = top + 16;
     ui_box(parent, nx, ny, nw, 450, 14, true, UI_COL_CARD, 2, UI_COL_CARD_LINE);
     ui_text(parent, UI_FONT_22, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, nx + 18, ny + 36, 0, "Verkko ja Shelly");
-    static const char *const keys[4] = {"Wi-Fi", "IP-osoite", "Shelly Cloud", "Pistorasiat"};
+    static const char *const keys[5] = {"Wi-Fi", "IP-osoite", "Shelly Cloud", "Pistorasiat", "YÃ¶tila"};
     int ry = ny + 76;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 5; k++) {
         ui_text(parent, UI_FONT_16, UI_COL_GREY, LV_TEXT_ALIGN_LEFT, nx + 18, ry, 0, keys[k]);
         n_val[k] = ui_text(parent, UI_FONT_18, UI_COL_WHITE, LV_TEXT_ALIGN_RIGHT, nx + nw - 18, ry, 220, "");
         if (k == 0 || k == 2) {
@@ -349,10 +452,9 @@ void ui_settings_build(lv_obj_t *parent)
         }
         ry += 36;
     }
-    ui_text(parent, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, nx + 18, ry + 10, 0, "Muuta Wi-Fiä, Shelly-avainta tai");
-    ui_text(parent, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, nx + 18, ry + 30, 0, "pistorasioita puhelimella.");
-    ui_btn(parent, nx + 18, ny + 300, nw - 36, 62, UI_FONT_22, "Asetussivu", UI_BTN_OUTLINE, info_open_cb, NULL);
-    ui_btn(parent, nx + 18, ny + 374, nw - 36, 56, UI_FONT_18, "Asetustila (oma Wi-Fi)", UI_BTN_QUIET, setup_open_cb, NULL);
+    ui_btn(parent, nx + 18, ny + 256, nw - 36, 56, UI_FONT_22, "NÃ¤yttÃ¶", UI_BTN_OUTLINE, disp_open_cb, NULL);
+    ui_btn(parent, nx + 18, ny + 320, nw - 36, 56, UI_FONT_22, "Asetussivu", UI_BTN_OUTLINE, info_open_cb, NULL);
+    ui_btn(parent, nx + 18, ny + 384, nw - 36, 48, UI_FONT_18, "Asetustila (oma Wi-Fi)", UI_BTN_QUIET, setup_open_cb, NULL);
 }
 
 /* ---- Update -------------------------------------------------------------------------------------------------- */
@@ -386,6 +488,14 @@ static void net_update(const app_snapshot_t *s)
     }
     snprintf(b, sizeof b, "%d / %d", s->cfg.plug_count, PS_MAX_PLUGS);
     ui_set_text(n_val[3], b);
+    if (s->cfg.disp.night) {
+        snprintf(b, sizeof b, "%02u:%02uâ%02u:%02u", (unsigned)(s->cfg.disp.off_min / 60),
+                 (unsigned)(s->cfg.disp.off_min % 60), (unsigned)(s->cfg.disp.on_min / 60),
+                 (unsigned)(s->cfg.disp.on_min % 60));
+        ui_set_text(n_val[4], b);
+    } else {
+        ui_set_text(n_val[4], "pois");
+    }
 }
 
 void ui_settings_update(const app_snapshot_t *s, bool force)
@@ -398,6 +508,7 @@ void ui_settings_update(const app_snapshot_t *s, bool force)
     nsig = ui_hash(nsig, &s->shelly_ok, sizeof s->shelly_ok);
     nsig = ui_hash(nsig, &s->cfg.plug_count, sizeof s->cfg.plug_count);
     nsig = ui_hash(nsig, s->cfg.net.ssid, sizeof s->cfg.net.ssid);
+    nsig = ui_hash(nsig, &s->cfg.disp, sizeof s->cfg.disp);
     if (force || nsig != s_net_sig) {
         s_net_sig = nsig;
         net_update(s);

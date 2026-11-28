@@ -74,6 +74,7 @@ esp32-porssisahko-shelly/
 - Time zone `EET-2EEST,M3.5.0/3,M10.5.0/4`. Before SNTP is valid, prices are fetched but the controller does nothing and the UI shows "Haetaan aikaa…".
 - Prices: keep the store across fetches (drop slots older than 24 h before now). The first hour of the Finnish day comes from the previous fetch.
 - Boot: board → settings → if `set_net_complete` is false → **setup mode**, else STA. **Owner decision (2026-11-28): setup mode is never entered automatically**; without Wi-Fi the station keeps reconnecting (backoff up to 30 s). Setup mode only on first boot or from Asetukset → "Asetustila (oma Wi-Fi)"; leave it by saving on the page or "Peruuta" (restart).
+- **Night mode** (Asetukset → "Näyttö"): `set_disp_t {night, off_min, on_min}` in `set_all_t.disp`, stored as blob `disp` (defaults: off, 22:00 → 07:00; 15-minute steps; `off == on` means never). `app_set_display()` validates, updates the state and posts `APP_CMD_SAVE_DISP` (the app task saves and logs one line). The UI's 1 s snapshot timer (`ui_frame.c`) computes `in_night = time_valid && night && set_disp_is_night(local minute of day)` and calls `ui_screen_set_night_window()`. In `ui_core.c` (UI task, same task that polls the touch): in the window and 60 s without touch → `brd_backlight_set(0)`; while dark the first touch only wakes the screen (backlight 100) and is swallowed until release (LVGL sees no press); leaving the window wakes a dark screen; before SNTP is valid the screen stays on. Plug control, price fetch and polling are not affected.
 - Big buffers (HTTP responses 32 KB, price JSON, snapshots) in PSRAM (`heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` or `EXT_RAM_BSS_ATTR`).
 
 ## 5. Interface contracts
@@ -121,6 +122,7 @@ void app_get_snapshot(app_snapshot_t *out);                 /* about 6 KB; calle
 void app_plug_switch(int i, bool on);                       /* manual switch (both modes) */
 void app_plug_set_control(int i, ctl_mode_t m, ctl_thr_t t);/* save to NVS + re-evaluate */
 void app_set_ui_page(uint8_t page);
+void app_set_display(const set_disp_t *d);   /* night mode: validate, show at once, save blob "disp" */
 void app_setup_page_open(void);   /* STA: new 6-digit PIN valid 10 min, start web server */
 void app_setup_page_close(void);
 void app_enter_setup_mode(void);  /* restart into SoftAP setup mode */

@@ -110,12 +110,13 @@
 
     <div class="notes">
       <section class="note approve">
-        <h2>Please decide</h2>
+        <h2>New: Yötila (night mode) — please approve</h2>
         <ol>
-          <li><b>Setup mode screen</b> (switch above): own Wi-Fi network, password and QR code. Is that clear enough?</li>
-          <li><b>Setup page</b> (phone): Wi-Fi, Shelly server, auth key, up to 4 plugs, connection test. Is anything missing?</li>
-          <li><b>Asetukset tab:</b> plug limits on the left; the network card and the Asetussivu button on the right.</li>
-          <li><b>Pistorasiat and Hinnat:</b> same as before. Any changes?</li>
+          <li><b>Asetukset → Näyttö</b> opens a dialog: Yötila PÄÄLLÄ/POIS, "Näyttö sammuu" and "Näyttö syttyy" times in 15-minute steps (same every day).</li>
+          <li>The network card shows the schedule ("Yötila 22:00–07:00" or "pois").</li>
+          <li>At night the backlight is <b>fully off</b>. The <b>first touch only wakes</b> the screen (it presses nothing); it goes dark again <b>1 minute</b> after the last touch.</li>
+          <li>Plug control, price fetching and Shelly polling keep running at night. Before the clock is set (no SNTP yet) the screen stays on.</li>
+          <li>Try it: move the Time slider to 22:00 or later, then tap the dark screen.</li>
         </ol>
       </section>
       <section class="note">
@@ -166,6 +167,7 @@ const S = {
   minute: 20 * 60 + 45, tomorrow: true, online: true,
   plug: { name: "Pistorasia 1", model: "S3PL · Shelly Cloud", mode: "AUTO", on: true, override: false, low: 10, high: 20, energy: 3.42, temp: 46 },
   draft: null, sel: null, selUntil: 0, setupInfo: false, toast: null,
+  disp: { night: true, off: 22 * 60, on: 7 * 60 }, dispDraft: null, wakeUntil: 0,
 };
 const slotNow = () => Math.floor(S.minute / 15);
 const nSlots = () => S.tomorrow ? 192 : 96;
@@ -417,18 +419,62 @@ function settingsView() {
   const nx = 660, nw = 348, ny = top + 16;
   rr(nx, ny, nw, 450, 14, C.card, C.cardLine);
   text("Verkko ja Shelly", nx + 18, ny + 36, F(21), C.white);
-  const rows = [["Wi-Fi", `${STA.ssid}  ${STA.rssi} dBm`, C.green], ["IP-osoite", STA.ip, null], ["Shelly Cloud", S.online ? "yhdistetty" : "ei yhteyttä", S.online ? C.green : C.err], ["Pistorasiat", "1 / 4", null]];
-  let ry = ny + 76;
+  const nightTxt = S.disp.night ? `${fmtT(S.disp.off)}–${fmtT(S.disp.on)}` : "pois";
+  const rows = [["Wi-Fi", `${STA.ssid}  ${STA.rssi} dBm`, C.green], ["IP-osoite", STA.ip, null], ["Shelly Cloud", S.online ? "yhdistetty" : "ei yhteyttä", S.online ? C.green : C.err], ["Pistorasiat", "1 / 4", null], ["Yötila", nightTxt, null]];
+  let ry = ny + 74;
   for (const [k, v, dot] of rows) {
     text(k, nx + 18, ry, F(16, "normal"), C.grey);
     const vw = text(v, nx + nw - 18, ry, F(17), C.white, "right");
     if (dot) { g.beginPath(); g.arc(nx + nw - 18 - vw - 12, ry - 6, 5, 0, 7); g.fillStyle = dot; g.fill(); }
     ry += 36;
   }
-  text("Muuta Wi-Fiä, Shelly-avainta tai", nx + 18, ry + 10, F(15, "normal"), C.lgrey);
-  text("pistorasioita puhelimella.", nx + 18, ry + 30, F(15, "normal"), C.lgrey);
-  button(nx + 18, ny + 300, nw - 36, 62, "Asetussivu", { size: 22, stroke: C.lgrey }, () => { S.setupInfo = true; });
-  button(nx + 18, ny + 374, nw - 36, 52, "Asetustila (oma Wi-Fi)", { size: 18, stroke: C.dgrey, col: C.lgrey }, () => setMode("setup"));
+  button(nx + 18, ny + 258, nw - 36, 56, "Näyttö", { size: 21, stroke: C.lgrey }, () => { S.dispDraft = { ...S.disp }; });
+  button(nx + 18, ny + 324, nw - 36, 56, "Asetussivu", { size: 21, stroke: C.lgrey }, () => { S.setupInfo = true; });
+  button(nx + 18, ny + 390, nw - 36, 48, "Asetustila (oma Wi-Fi)", { size: 17, stroke: C.dgrey, col: C.lgrey }, () => setMode("setup"));
+}
+
+// ---------- Näyttö dialog (night mode) ----------
+function isNight(m = S.minute, d = S.disp) {
+  if (!d.night || d.off === d.on) return false;
+  return d.off > d.on ? (m >= d.off || m < d.on) : (m >= d.off && m < d.on);
+}
+function dispOverlay() {
+  const d = S.dispDraft;
+  g.fillStyle = "rgba(0,0,0,.78)"; g.fillRect(0, 0, 1024, 600);
+  const x = 182, y = 70, w = 660, h = 460;
+  rr(x, y, w, h, 16, "#0c0e10", C.lgrey);
+  text("Näyttö", x + 32, y + 50, F(28), C.white);
+  text("Yötila", x + 32, y + 112, F(21, "normal"), C.lgrey);
+  const sx = x + 300, half = 160;
+  rr(sx, y + 76, 320, 56, 10, "#111", C.cardLine);
+  rr(sx + 3, y + 79, half - 3, 50, 8, d.night ? C.plug : null);
+  rr(sx + half, y + 79, half - 3, 50, 8, !d.night ? C.lgrey : null);
+  text("PÄÄLLÄ", sx + half / 2, y + 112, F(20), d.night ? "#000" : C.lgrey, "center");
+  text("POIS", sx + half * 1.5, y + 112, F(20), !d.night ? "#000" : C.lgrey, "center");
+  hit(sx, y + 76, half, 56, () => { d.night = true; });
+  hit(sx + half, y + 76, half, 56, () => { d.night = false; });
+  const timeRow = (ty, label, key) => {
+    const dim = !d.night;
+    text(label, x + 32, ty + 40, F(21, "normal"), dim ? C.dgrey : C.lgrey);
+    const bx = sx;
+    const step = (dm) => { d[key] = (d[key] + dm + 1440) % 1440; };
+    button(bx, ty, 68, 60, "–", { size: 34, stroke: C.dgrey, disabled: dim }, () => step(-15));
+    rr(bx + 80, ty, 160, 60, 10, "#000", C.cardLine);
+    text(fmtT(d[key]), bx + 160, ty + 42, F(30), dim ? C.dgrey : C.white, "center");
+    button(bx + 252, ty, 68, 60, "+", { size: 34, stroke: C.dgrey, disabled: dim }, () => step(15));
+  };
+  timeRow(y + 152, "Näyttö sammuu", "off");
+  timeRow(y + 226, "Näyttö syttyy", "on");
+  text("Kosketus herättää näytön minuutiksi. Pistorasioiden", x + 32, y + 326, F(16, "normal"), C.grey);
+  text("ohjaus jatkuu normaalisti myös yöllä.", x + 32, y + 348, F(16, "normal"), C.grey);
+  button(x + 32, y + h - 84, 200, 60, "Peruuta", { size: 22, stroke: C.dgrey }, () => { S.dispDraft = null; });
+  button(x + 252, y + h - 84, 240, 60, "Tallenna", { fill: C.plug, stroke: C.plug, col: "#000", size: 22 },
+    () => { S.disp = { ...d }; S.dispDraft = null; S.wakeUntil = Date.now() + 60000; S.toast = { text: "Tallennettu", until: Date.now() + 1800 }; });
+}
+function nightScreen() {
+  g.fillStyle = "#000"; g.fillRect(0, 0, 1024, 600);
+  hits = [];
+  hit(0, 0, 1024, 600, () => { S.wakeUntil = Date.now() + 60000; }); // first touch only wakes
 }
 
 function setupInfoOverlay() {
@@ -484,6 +530,11 @@ function render() {
   if (S.sel !== null && Date.now() > S.selUntil) S.sel = null;
   g.fillStyle = C.bg; g.fillRect(0, 0, 1024, 600);
   if (S.mode === "setup") { setupScreen(); return; }
+  const dark = isNight() && Date.now() > S.wakeUntil;
+  $("hint").textContent = dark
+    ? "Yötila: the backlight is off. Tap the screen to wake it for 1 minute (that tap presses nothing)."
+    : (isNight() ? `Woken at night: goes dark again in ${Math.max(0, Math.ceil((S.wakeUntil - Date.now()) / 1000))} s without touches.` : "Tabs along the bottom: Hinnat, Pistorasiat, Asetukset. Tap a bar for its price.");
+  if (dark) { nightScreen(); return; }
   header(plugChip);
   if (S.page === "prices") { priceBlock(512, 160); chart(56, 222, 952, 228); }
   else if (S.page === "plugs") {
@@ -497,6 +548,7 @@ function render() {
     rr(412, 470, 200, 50, 10, C.plug); text(S.toast.text, 512, 503, F(20), "#000", "center");
   }
   if (S.setupInfo) { hits = []; setupInfoOverlay(); }
+  if (S.dispDraft) { hits = []; dispOverlay(); }
 }
 
 // ---------- phone: setup page served by the ESP32 ----------
@@ -589,6 +641,7 @@ cv.addEventListener("click", (e) => {
   const tx = (e.clientX - r.left) * (1024 / r.width), ty = (e.clientY - r.top) * (600 / r.height);
   const h = [...hits].reverse().find((h) => tx >= h.x && tx < h.x + h.w && ty >= h.y && ty < h.y + h.h);
   if (h) h.fn(tx, ty); else S.sel = null;
+  if (isNight() && S.mode === "normal") S.wakeUntil = Math.max(S.wakeUntil, Date.now() + 60000); // any touch keeps it awake
   render();
 });
 const $ = (id) => document.getElementById(id);
@@ -608,8 +661,9 @@ $("clock").oninput = (e) => { S.minute = Number(e.target.value); $("clockOut").t
 $("tmr").onchange = (e) => { S.tomorrow = e.target.checked; S.sel = null; syncAuto(); render(); };
 $("online").onchange = (e) => { S.online = e.target.checked; render(); };
 setInterval(() => {
-  if ((S.sel !== null && Date.now() > S.selUntil) || (S.toast && Date.now() > S.toast.until)) { if (S.toast && Date.now() > S.toast.until) S.toast = null; render(); }
-}, 400);
+  if (S.toast && Date.now() > S.toast.until) S.toast = null;
+  render(); // keeps the night-mode countdown and wake timeout live
+}, 1000);
 syncAuto();
 document.fonts?.ready?.then(render);
 render(); renderPhone();

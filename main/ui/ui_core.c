@@ -46,6 +46,15 @@ static StaticSemaphore_t s_swap_sem_buf;
 static volatile bool s_tpressed;
 static volatile uint16_t s_tx, s_ty;
 
+/* Night mode: backlight off after NIGHT_IDLE_MS without touch while s_night. All of it runs in the
+ * UI task (touch poll and the 1 s ui_frame timer), so no locking is needed for these. */
+#define NIGHT_IDLE_MS    60000
+#define BACKLIGHT_NORMAL 100   /* what brd_lcd_init sets at start (the board clamps to 97 %) */
+static bool s_night;           /* inside the night window (set by ui_screen_set_night_window) */
+static bool s_dark;            /* backlight is off */
+static bool s_swallow;         /* the wake-up touch is still down: keep it away from LVGL */
+static int64_t s_last_touch_ms;
+
 /* ---- Lock ------------------------------------------------------------------------ */
 void ui_lock(void)   { if (s_mtx) xSemaphoreTakeRecursive(s_mtx, portMAX_DELAY); }
 void ui_unlock(void) { if (s_mtx) xSemaphoreGiveRecursive(s_mtx); }
@@ -128,13 +137,59 @@ static bool init_display(void)
     return true;
 }
 
+static void screen_wake(void)
+{
+    if (brd_backlight_set(BACKLIGHT_NORMAL) == ESP_OK) {
+        s_dark = false;
+    } else {
+        ESP_LOGW(TAG, "backlight on failed, retrying");   /* s_dark stays set: the next touch retries */
+    }
+}
+
+void ui_screen_set_night_window(bool in_night)
+{
+    s_night = in_night;
+    if (!in_night && s_dark) {
+        screen_wake();   /* window ended while dark */
+        s_swallow = false;
+        s_last_touch_ms = esp_timer_get_time() / 1000;
+    }
+}
+
+bool ui_screen_is_dark(void) { return s_dark; }
+
 static void poll_touch(void)
 {
     uint16_t x, y;
+    int64_t now = esp_timer_get_time() / 1000;
     bool down = brd_touch_get(&x, &y);
+    if (down) {
+        s_last_touch_ms = now;
+    }
+    if (s_dark) {
+        if (down) {
+            screen_wake();   /* the first touch only wakes the screen */
+            s_swallow = true;
+        }
+        s_tpressed = false;
+        return;
+    }
+    if (s_swallow) {
+        if (!down) {
+            s_swallow = false;
+        }
+        s_tpressed = false;
+        return;
+    }
     if (down) {
         s_tx = x;
         s_ty = y;
+    } else if (s_night && now - s_last_touch_ms >= NIGHT_IDLE_MS) {
+        if (brd_backlight_set(0) == ESP_OK) {
+            s_dark = true;
+            ESP_LOGI(TAG, "night mode: screen off");
+        }
+        s_last_touch_ms = now;   /* on failure: retry in 60 s */
     }
     s_tpressed = down;
 }
@@ -158,6 +213,7 @@ static void ui_task(void *arg)
     }
     ui_unlock();
     s_ready = true;
+    s_last_touch_ms = esp_timer_get_time() / 1000;
     ESP_LOGI(TAG, "UI up: LVGL %d.%d.%d, direct mode, 2 framebuffers", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR,
              LVGL_VERSION_PATCH);
 

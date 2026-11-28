@@ -77,7 +77,18 @@ Current price P (c/kWh). Asetukset -> plug -> AUTO:
 - [ ] Change tab, thresholds and mode, wait 30 s, power-cycle: the panel comes back on the same tab with the same thresholds/modes and plugs.
 - [ ] Asetukset -> "Asetustila (oma Wi-Fi)" -> confirm: restarts into setup mode; "Peruuta" brings it back.
 
-## 10. Numbers to note (hand to T00)
+## 10. Yötila (night mode)
+
+- [ ] Asetukset network card shows the row "Yötila" ("pois" by default) and the buttons "Näyttö", "Asetussivu", "Asetustila (oma Wi-Fi)".
+- [ ] "Näyttö": set Yötila PÄÄLLÄ, "Näyttö sammuu" to 2 minutes from now (15-minute steps: pick the next quarter and wait for it), "Näyttö syttyy" a few hours later, "Tallenna": toast "Tallennettu", log `app: display: night mode on HH:MM-HH:MM`, the card row shows the window. With POIS the two steppers are greyed and do nothing.
+- [ ] Do not touch the panel. At the start time plus 60 s idle the backlight goes fully off (log `ui: night mode: screen off`). Plug control, price fetch and Shelly polling keep running (log lines continue).
+- [ ] Tap anywhere: the screen wakes at normal brightness and the tap does NOT press a button below it (try tapping on a plug switch or a tab). The next tap works normally.
+- [ ] Leave it untouched for 60 s: dark again. Touching during the 60 s restarts the timer.
+- [ ] Set the window so that it has ended (or Yötila POIS): the screen is on at once, also if it was dark, and never goes dark again.
+- [ ] Reboot (power-cycle): the window is still stored; with the clock not yet valid the screen stays on until SNTP is up.
+- [ ] Window across midnight (22:00-07:00): at 23:59 and 00:01 dark after 60 s idle, at 07:00 on again.
+
+## 11. Numbers to note (hand to T00)
 
 | When | Log line | Value |
 |---|---|---|

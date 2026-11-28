@@ -187,6 +187,7 @@ void app_plug_set_control(int i, ctl_mode_t m, ctl_thr_t t)
 }
 
 void app_set_ui_page(uint8_t page) { s_cfg.ui_page = page; }
+void app_set_display(const set_disp_t *d) { if (set_disp_valid(d)) s_cfg.disp = *d; }
 
 void app_setup_page_open(void)
 {

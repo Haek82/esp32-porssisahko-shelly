@@ -30,11 +30,19 @@ typedef struct {
     char sh_key[SH_KEY_LEN];    /**< secret */
 } set_net_t;
 
+/** Night mode: the backlight goes off after 60 s idle while local time is in [off_min, on_min). */
+typedef struct {
+    bool     night;    /**< night mode enabled */
+    uint16_t off_min;  /**< screen off from, minutes of the day, multiple of 15 (0..1425) */
+    uint16_t on_min;   /**< screen on again at, minutes of the day, multiple of 15 (0..1425) */
+} set_disp_t;
+
 typedef struct {
     set_net_t  net;
     uint8_t    plug_count;               /**< 0..PS_MAX_PLUGS */
     set_plug_t plug[PS_MAX_PLUGS];
     uint8_t    ui_page;                  /**< last tab, restored at boot */
+    set_disp_t disp;                     /**< display night mode (blob "disp"); keep at the end */
 } set_all_t;
 
 /** Defaults: empty network, no plugs, plug template thresholds 10.0 / 20.0 c, AUTO. */
@@ -56,6 +64,15 @@ ps_err_t set_save_net(const set_backend_t *b, const set_net_t *n);
 ps_err_t set_save_plugs(const set_backend_t *b, const set_all_t *s); /**< count + all plugs */
 ps_err_t set_save_plug_control(const set_backend_t *b, int i, ctl_mode_t mode, const ctl_thr_t *thr);
 ps_err_t set_save_ui_page(const set_backend_t *b, uint8_t page);
+/** Rejects (PS_ERR_ARG) values that fail set_disp_valid. */
+ps_err_t set_save_disp(const set_backend_t *b, const set_disp_t *d);
+/** off_min/on_min must be multiples of 15 in 0..1425. */
+bool set_disp_valid(const set_disp_t *d);
+/**
+ * True when night mode is enabled and minute_of_day (local, 0..1439) is inside [off_min, on_min).
+ * The window may wrap past midnight; off_min == on_min means never.
+ */
+bool set_disp_is_night(const set_disp_t *d, int minute_of_day);
 ps_err_t set_factory_reset(const set_backend_t *b);
 
 /** "abcdef...3f9c" -> "••••3f9c" (UTF-8 bullets + last 4 chars); "" when not set. */

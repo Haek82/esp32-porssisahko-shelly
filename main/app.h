@@ -38,6 +38,7 @@ void app_get_snapshot(app_snapshot_t *out);                 /* about 6 KB; calle
 void app_plug_switch(int i, bool on);                       /* manual switch (both modes) */
 void app_plug_set_control(int i, ctl_mode_t m, ctl_thr_t t);/* save to NVS + re-evaluate */
 void app_set_ui_page(uint8_t page);
+void app_set_display(const set_disp_t *d);   /* night mode: validate, show at once, save to NVS (blob "disp") */
 void app_setup_page_open(void);   /* STA: new 6-digit PIN valid 10 min, start web server */
 void app_setup_page_close(void);
 void app_enter_setup_mode(void);  /* restart into SoftAP setup mode */

@@ -640,6 +640,13 @@ static void poll(lv_timer_t *t)
         set_view(v);
         s_restoring = false;
     }
+    bool in_night = false;
+    if (s->time_valid && s->cfg.disp.night) {
+        struct tm lt;
+        ui_local_tm(s->now, &lt);
+        in_night = set_disp_is_night(&s->cfg.disp, lt.tm_hour * 60 + lt.tm_min);
+    }
+    ui_screen_set_night_window(in_night);
     header_update(s);
     switch (v) {
     case VIEW_MAIN:   page_update(s_page, false); break;

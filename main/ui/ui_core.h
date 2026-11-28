@@ -32,6 +32,17 @@ bool ui_ready(void);
 void ui_lock(void);
 void ui_unlock(void);
 
+/**
+ * Night mode. Call about once per second from the UI with "night mode on, clock valid and local
+ * time inside the window". While true and no touch for 60 s the backlight goes fully off; the
+ * first touch then only wakes the screen (it never reaches LVGL as a press). While false the
+ * screen is always on (a dark screen is woken at once). Call from the UI task only.
+ */
+void ui_screen_set_night_window(bool in_night);
+
+/** True while the backlight is off because of night mode. */
+bool ui_screen_is_dark(void);
+
 #ifdef __cplusplus
 }
 #endif

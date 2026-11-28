@@ -536,6 +536,23 @@ static void handle_save_ctl(int i)
     s_next_tick = 0;   /* re-evaluate at once */
 }
 
+static void handle_save_disp(void)
+{
+    app_lock();
+    set_disp_t d = app_state()->pub.cfg.disp;
+    app_unlock();
+    ps_err_t pe = set_save_disp(set_nvs_backend(), &d);
+    if (d.night) {
+        ESP_LOGI(TAG, "display: night mode on %02u:%02u-%02u:%02u%s", d.off_min / 60, d.off_min % 60,
+                 d.on_min / 60, d.on_min % 60, pe == PS_OK ? "" : " (not saved)");
+    } else {
+        ESP_LOGI(TAG, "display: night mode off%s", pe == PS_OK ? "" : " (not saved)");
+    }
+    if (pe != PS_OK) {
+        ESP_LOGE(TAG, "saving display settings failed (%d)", (int)pe);
+    }
+}
+
 static void save_ui_page(bool force)
 {
     app_lock();
@@ -561,6 +578,9 @@ static void handle_cmd(const app_cmd_t *c)
         break;
     case APP_CMD_SAVE_CTL:
         handle_save_ctl(c->plug);
+        break;
+    case APP_CMD_SAVE_DISP:
+        handle_save_disp();
         break;
     case APP_CMD_PIN_OPEN: {
         char pin[8];

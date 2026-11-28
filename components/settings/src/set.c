@@ -14,6 +14,7 @@
 #define KEY_NET   "net"
 #define KEY_PLUGS "plugs"
 #define KEY_UI    "ui"
+#define KEY_DISP  "disp"
 
 typedef struct {
     uint32_t magic;
@@ -95,6 +96,25 @@ void set_defaults(set_all_t *s)
     for (int i = 0; i < PS_MAX_PLUGS; i++) {
         set_plug_defaults(&s->plug[i], i);
     }
+    s->disp.night = false;
+    s->disp.off_min = 22 * 60;
+    s->disp.on_min = 7 * 60;
+}
+
+bool set_disp_valid(const set_disp_t *d)
+{
+    return d && d->off_min <= 1425 && d->on_min <= 1425 && d->off_min % 15 == 0 && d->on_min % 15 == 0;
+}
+
+bool set_disp_is_night(const set_disp_t *d, int m)
+{
+    if (!d || !d->night || m < 0 || m > 1439 || d->off_min == d->on_min) {
+        return false;
+    }
+    if (d->off_min < d->on_min) {
+        return m >= d->off_min && m < d->on_min;
+    }
+    return m >= d->off_min || m < d->on_min; /* wraps past midnight */
 }
 
 bool set_net_complete(const set_net_t *n)
@@ -216,6 +236,19 @@ ps_err_t set_load(const set_backend_t *b, set_all_t *s)
     } else if (e != PS_ERR_NOT_FOUND) {
         io = e;
     }
+
+    /* The struct is stored with a bool: read it as bytes, never trust the stored bool value. */
+    set_disp_t d;
+    e = blob_get(b, KEY_DISP, &d, sizeof d);
+    if (e == PS_OK) {
+        uint8_t raw;
+        memcpy(&raw, &d.night, 1);
+        if (raw <= 1 && set_disp_valid(&d)) {
+            s->disp = d;
+        }
+    } else if (e != PS_ERR_NOT_FOUND) {
+        io = e;
+    }
     return io;
 }
 
@@ -276,6 +309,19 @@ ps_err_t set_save_ui_page(const set_backend_t *b, uint8_t page)
         return PS_ERR_ARG;
     }
     return blob_put(b, KEY_UI, &page, sizeof page);
+}
+
+ps_err_t set_save_disp(const set_backend_t *b, const set_disp_t *d)
+{
+    if (!b || !b->put || !set_disp_valid(d)) {
+        return PS_ERR_ARG;
+    }
+    set_disp_t c;
+    memset(&c, 0, sizeof c); /* padding is zero: stable blob bytes */
+    c.night = d->night ? true : false;
+    c.off_min = d->off_min;
+    c.on_min = d->on_min;
+    return blob_put(b, KEY_DISP, &c, sizeof c);
 }
 
 ps_err_t set_factory_reset(const set_backend_t *b)

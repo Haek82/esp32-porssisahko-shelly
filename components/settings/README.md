@@ -10,11 +10,15 @@ Split as in the nav-display project: a pure model plus a backend of function poi
 
 ## Storage format
 
-One blob per area, keys `net`, `plugs`, `ui`. Each blob is `{u32 magic "PSET", u16 version, u16 size}` + payload (raw struct). The header makes a future layout change fall back to defaults instead of reading garbage. Bump `SET_VERSION` in `set.c` when a struct changes (this resets the stored settings; add a migration if that matters).
+One blob per area, keys `net`, `plugs`, `ui`, `disp`. Each blob is `{u32 magic "PSET", u16 version, u16 size}` + payload (raw struct). The header makes a future layout change fall back to defaults instead of reading garbage. Bump `SET_VERSION` in `set.c` when a struct changes (this resets the stored settings; add a migration if that matters).
 
-`set_load` never fails on content: a missing key, wrong magic/version/size, unterminated strings, `plug_count > PS_MAX_PLUGS`, invalid plug (id, empty name, non-finite or unordered thresholds, bad mode) gives the defaults for that part only (net, plugs, ui are independent). It returns `PS_ERR_IO` only if the backend itself failed (the result still holds defaults for the affected part).
+`set_load` never fails on content: a missing key, wrong magic/version/size, unterminated strings, `plug_count > PS_MAX_PLUGS`, invalid plug (id, empty name, non-finite or unordered thresholds, bad mode) gives the defaults for that part only (net, plugs, ui, disp are independent). It returns `PS_ERR_IO` only if the backend itself failed (the result still holds defaults for the affected part).
 
 Validation is self-contained in `set.c` (same rules as `ctl_thr_valid` and `sh_id_valid`), so the component has no link dependency on control or shelly sources, only on their headers.
+
+## Night mode (blob `disp`)
+
+`set_disp_t {bool night; uint16_t off_min, on_min}` (minutes of the day, multiples of 15, 0..1425) is `set_all_t.disp`, stored under key `disp` with the same header as the other blobs. It was added after the first release: `set_load` reads every blob by its own size (never `sizeof(set_all_t)`), so existing `net`/`plugs`/`ui` blobs stay valid and a missing `disp` gives the defaults (off, 22:00, 07:00). A `disp` blob with bad header/size, a non-boolean `night` byte or values that fail `set_disp_valid` gives the defaults for `disp` only. `set_save_disp` rejects (`PS_ERR_ARG`) invalid values. `set_disp_is_night(d, minute_of_day)` is true when `night` is set and the minute is inside [off, on) (wraps past midnight; off == on = never).
 
 ## API notes
 
@@ -30,6 +34,6 @@ Validation is self-contained in `set.c` (same rules as `ctl_thr_valid` and `sh_i
 
 ## Tests
 
-`test/host/test_set_model.c`: defaults, round trip, partial keys, corrupted blobs per part, `set_save_plug_control`, factory reset, backend errors, masking incl. UTF-8 bytes. Run: `powershell -ExecutionPolicy Bypass -File tools\test.ps1 -Filter settings`.
+`test/host/test_set_disp.c`: night mode (defaults, round trip, corrupt blob, old blobs unaffected, `set_disp_is_night` incl. wrap-around). `test/host/test_set_model.c`: defaults, round trip, partial keys, corrupted blobs per part, `set_save_plug_control`, factory reset, backend errors, masking incl. UTF-8 bytes. Run: `powershell -ExecutionPolicy Bypass -File tools\test.ps1 -Filter settings`.
 
 Compile check of the NVS backend: `test/target/t6/` (throwaway IDF project, `build.ps1` there).

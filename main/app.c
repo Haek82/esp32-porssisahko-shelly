@@ -221,6 +221,18 @@ void app_set_ui_page(uint8_t page)
     app_unlock();
 }
 
+void app_set_display(const set_disp_t *d)
+{
+    if (!s_lock || !set_disp_valid(d)) {
+        ESP_LOGW(TAG, "display: invalid settings ignored");
+        return;
+    }
+    app_lock();
+    s_st.pub.cfg.disp = *d;   /* seen by the UI at once; the app task writes NVS */
+    app_unlock();
+    post(APP_CMD_SAVE_DISP, -1, false);
+}
+
 void app_setup_page_open(void)
 {
     if (!s_lock) {

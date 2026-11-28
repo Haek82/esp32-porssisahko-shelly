@@ -42,6 +42,7 @@ void app_log_heap(const char *when);
 typedef enum {
     APP_CMD_SWITCH = 1,  /* plug, on */
     APP_CMD_SAVE_CTL,    /* plug: write mode + thresholds of cfg.plug[plug] to NVS, re-evaluate */
+    APP_CMD_SAVE_DISP,   /* write cfg.disp to NVS and log it */
     APP_CMD_PIN_OPEN,    /* PIN already in the state: hand it to app_setup and start the server */
     APP_CMD_PIN_CLOSE,
     APP_CMD_SETUP_MODE,
