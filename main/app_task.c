@@ -26,6 +26,8 @@
 static const char *TAG = "app";
 
 #define PRICE_URL        "https://api.porssisahko.net/v2/latest-prices.json"
+#define PRICE_SLOT_URL   "https://api.porssisahko.net/v2/price.json?date="
+#define BACKFILL_MAX     8          /* requests per fetch (DST days need 4-5) */
 #define PRICE_BUF_SIZE   (32 * 1024)
 #define PRICE_TIMEOUT_MS 15000
 #define TASK_STACK       16384      /* TLS handshake + pr_merge_json (store copy on the stack) */
@@ -202,6 +204,66 @@ static void time_from_http_date(const char *date)
     }
 }
 
+/* latest-prices.json starts at 00:00 CET (= 01:00 Finnish time); fetch the missing slots of the current
+ * local day one by one from v2/price.json. Works on the scratch copy, commits once, no lock during I/O. */
+static void backfill_today(void)
+{
+    if (!net_time_valid()) {
+        return;
+    }
+    app_lock();
+    s_scratch = app_state()->pub.prices;
+    app_unlock();
+    ps_utc_t first = pr_first_start(&s_scratch);
+    if (first == 0) {
+        return;
+    }
+    time_t tnow = time(NULL);
+    struct tm lt;
+    localtime_r(&tnow, &lt);
+    lt.tm_hour = lt.tm_min = lt.tm_sec = 0;
+    lt.tm_isdst = -1;
+    time_t t = mktime(&lt);
+
+    int done = 0, status = 0;
+    bool failed = false;
+    for (; (ps_utc_t)t < first && done < BACKFILL_MAX; t += PS_SLOT_SEC) {
+        if (pr_index_at(&s_scratch, (ps_utc_t)t) >= 0) {
+            continue;
+        }
+        struct tm ut;
+        time_t tt = t;
+        gmtime_r(&tt, &ut);
+        char url[sizeof PRICE_SLOT_URL + 24];
+        size_t o = (size_t)snprintf(url, sizeof url, "%s", PRICE_SLOT_URL);
+        strftime(url + o, sizeof url - o, "%Y-%m-%dT%H:%M:%SZ", &ut);
+
+        net_http_result_t r = {0};
+        float price = 0;
+        esp_err_t e = net_https("GET", url, NULL, NULL, s_price_buf, PRICE_BUF_SIZE, &r, PRICE_TIMEOUT_MS);
+        status = r.status;
+        if (e != ESP_OK || r.status != 200 || r.truncated ||
+            pr_parse_single_json(s_price_buf, r.len, &price) != PS_OK ||
+            pr_set_slot(&s_scratch, (ps_utc_t)t, price) != PS_OK) {
+            failed = true;
+            break;
+        }
+        done++;
+    }
+    if (done > 0) {
+        app_lock();
+        app_state()->pub.prices = s_scratch;
+        app_unlock();
+        s_next_tick = 0;
+        char b[24];
+        fmt_local(b, sizeof b, first);
+        ESP_LOGI(TAG, "prices: backfilled %d slot(s) before %s", done, b);
+    }
+    if (failed) {
+        ESP_LOGW(TAG, "prices: backfill failed (HTTP %d), retry at next fetch", status);
+    }
+}
+
 static void fetch_prices(void)
 {
     net_http_result_t r = {0};
@@ -241,6 +303,7 @@ static void fetch_prices(void)
             app_unlock();
             n_store = s_scratch.n;
             last_end = pr_last_end(&s_scratch);
+            backfill_today();   /* clobbers s_scratch; n_store/last_end are already read */
         }
     }
 

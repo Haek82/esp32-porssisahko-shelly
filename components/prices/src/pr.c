@@ -210,6 +210,31 @@ ps_err_t pr_merge_json(pr_store_t *st, const char *json, size_t len, ps_utc_t dr
     return PS_OK;
 }
 
+ps_err_t pr_parse_single_json(const char *json, size_t len, float *price)
+{
+    if (!json || !price) return PS_ERR_ARG;
+    cJSON *root = cJSON_ParseWithLength(json, len);
+    if (!root) return PS_ERR_PARSE;
+    const cJSON *jp = cJSON_IsObject(root) ? cJSON_GetObjectItemCaseSensitive(root, "price") : NULL;
+    if (!cJSON_IsNumber(jp) || !isfinite(jp->valuedouble)) {
+        cJSON_Delete(root);
+        return PS_ERR_PARSE;
+    }
+    *price = (float)jp->valuedouble;
+    cJSON_Delete(root);
+    return PS_OK;
+}
+
+ps_err_t pr_set_slot(pr_store_t *st, ps_utc_t start, float price)
+{
+    if (!st || start < 0 || start % PS_SLOT_SEC != 0 || !isfinite(price)) return PS_ERR_ARG;
+    int i = lower_bound(st, start);
+    bool present = i < st->n && st->s[i].start == start;
+    if (!present && st->n >= PR_MAX_SLOTS && i == 0) return PS_ERR_FULL;
+    put_slot(st, start, price);
+    return PS_OK;
+}
+
 int pr_index_at(const pr_store_t *st, ps_utc_t t)
 {
     if (!st || st->n <= 0) return -1;
