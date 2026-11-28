@@ -47,6 +47,7 @@ esp32-porssisahko-shelly/
 - No `malloc` in pure code except inside cJSON parsing (freed before return). Fixed-size tables.
 - Pure code returns `ps_err_t`; platform code returns `esp_err_t`.
 - Public API in `include/`, internals in `src/`, Doxygen-style comments.
+- **Text encoding:** all sources are UTF-8. Finnish UI strings (ä, ö, å, –, ≤, ≥) are written as plain UTF-8 characters; `tools	est.ps1` fails on double-encoded text (e.g. `NÃ¤yttÃ¶`). PowerShell scripts stay ASCII-only (PowerShell 5.1 reads them as ANSI).
 - **Secrets** (Wi-Fi password, Shelly auth key, the setup PIN) are never logged, never sent back to a browser, never printed by tests. URLs with `auth_key=` are never logged.
 
 ## 3. Builds and tests

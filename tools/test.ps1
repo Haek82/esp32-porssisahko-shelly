@@ -43,5 +43,19 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-Write-Host "All host tests passed." -ForegroundColor Green
+# Text encoding guard: Finnish UI strings must be plain UTF-8. Double-encoded text (the UTF-8 bytes
+# of a-umlaut shown as two cp1252 characters) appears as garbage on the panel. Generated font files are
+# skipped (their header comment lists glyph ranges). Keep this script ASCII-only: Windows PowerShell
+# 5.1 reads .ps1 files without a BOM as ANSI.
+$mojibake = [regex]'\u00C3[\u00A4\u00B6\u201E\u2013\u00A5\u2026]|\u00E2\u20AC'
+$bad = Get-ChildItem -Path (Join-Path $repo 'components'), (Join-Path $repo 'main') -Recurse -File -Include *.c, *.h, *.html |
+    Where-Object { $_.FullName -notlike '*\fonts\*' } |
+    Where-Object { $mojibake.IsMatch([System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8)) }
+if ($bad) {
+    Write-Host "FAILED: double-encoded UTF-8 text in:" -ForegroundColor Red
+    $bad | ForEach-Object { Write-Host "  $($_.FullName)" -ForegroundColor Red }
+    exit 1
+}
+
+Write-Host "All host tests passed (text encoding OK)." -ForegroundColor Green
 exit 0

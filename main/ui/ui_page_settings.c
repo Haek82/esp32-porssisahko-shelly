@@ -323,15 +323,15 @@ static void disp_open_cb(lv_event_t *e)
     lv_obj_t *pn = ui_box(ov, 192, 50, w, h, 16, true, lv_color_hex(0x0C0E10), 2, UI_COL_LGREY);
     lv_obj_add_event_cb(pn, d_deleted, LV_EVENT_DELETE, NULL);
     lv_obj_add_flag(pn, LV_OBJ_FLAG_CLICKABLE);
-    ui_text(pn, UI_FONT_30, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, 30, 52, 0, "NÃ¤yttÃ¶");
-    ui_text(pn, UI_FONT_22, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 127, 0, "YÃ¶tila");
+    ui_text(pn, UI_FONT_30, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, 30, 52, 0, "Näyttö");
+    ui_text(pn, UI_FONT_22, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 127, 0, "Yötila");
     ui_seg_create(&d_seg, pn, 250, 90, 320, 56, d_mode_cb, NULL);
-    lv_label_set_text(lv_obj_get_child(d_seg.half[0], 0), "PÃÃLLÃ");
+    lv_label_set_text(lv_obj_get_child(d_seg.half[0], 0), "PÄÄLLÄ");
     lv_label_set_text(lv_obj_get_child(d_seg.half[1], 0), "POIS");
-    d_step_build(pn, 166, "NÃ¤yttÃ¶ sammuu", 0);
-    d_step_build(pn, 244, "NÃ¤yttÃ¶ syttyy", 1);
-    ui_text(pn, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 348, 0, "Kosketus herÃ¤ttÃ¤Ã¤ nÃ¤ytÃ¶n minuutiksi.");
-    ui_text(pn, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 372, 0, "Pistorasioiden ohjaus jatkuu normaalisti myÃ¶s yÃ¶llÃ¤.");
+    d_step_build(pn, 166, "Näyttö sammuu", 0);
+    d_step_build(pn, 244, "Näyttö syttyy", 1);
+    ui_text(pn, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 348, 0, "Kosketus herättää näytön minuutiksi.");
+    ui_text(pn, UI_FONT_16, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, 372, 0, "Pistorasioiden ohjaus jatkuu normaalisti myös yöllä.");
     ui_btn(pn, 30, h - 92, 200, 60, UI_FONT_22, "Peruuta", UI_BTN_DIM, ov_plain_close_cb, NULL);
     ui_btn(pn, 250, h - 92, 240, 60, UI_FONT_22, "Tallenna", UI_BTN_PRIMARY, d_save_cb, NULL);
     d_refresh();
@@ -442,7 +442,7 @@ void ui_settings_build(lv_obj_t *parent)
     const int nx = 660, nw = 348, ny = top + 16;
     ui_box(parent, nx, ny, nw, 450, 14, true, UI_COL_CARD, 2, UI_COL_CARD_LINE);
     ui_text(parent, UI_FONT_22, UI_COL_WHITE, LV_TEXT_ALIGN_LEFT, nx + 18, ny + 36, 0, "Verkko ja Shelly");
-    static const char *const keys[5] = {"Wi-Fi", "IP-osoite", "Shelly Cloud", "Pistorasiat", "YÃ¶tila"};
+    static const char *const keys[5] = {"Wi-Fi", "IP-osoite", "Shelly Cloud", "Pistorasiat", "Yötila"};
     int ry = ny + 76;
     for (int k = 0; k < 5; k++) {
         ui_text(parent, UI_FONT_16, UI_COL_GREY, LV_TEXT_ALIGN_LEFT, nx + 18, ry, 0, keys[k]);
@@ -452,7 +452,7 @@ void ui_settings_build(lv_obj_t *parent)
         }
         ry += 36;
     }
-    ui_btn(parent, nx + 18, ny + 256, nw - 36, 56, UI_FONT_22, "NÃ¤yttÃ¶", UI_BTN_OUTLINE, disp_open_cb, NULL);
+    ui_btn(parent, nx + 18, ny + 256, nw - 36, 56, UI_FONT_22, "Näyttö", UI_BTN_OUTLINE, disp_open_cb, NULL);
     ui_btn(parent, nx + 18, ny + 320, nw - 36, 56, UI_FONT_22, "Asetussivu", UI_BTN_OUTLINE, info_open_cb, NULL);
     ui_btn(parent, nx + 18, ny + 384, nw - 36, 48, UI_FONT_18, "Asetustila (oma Wi-Fi)", UI_BTN_QUIET, setup_open_cb, NULL);
 }
