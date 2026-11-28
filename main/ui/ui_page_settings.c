@@ -302,7 +302,7 @@ static void d_step_build(lv_obj_t *p, int y, const char *label, int key)
     const int bx = 250;
     d_lbl[key] = ui_text(p, UI_FONT_22, UI_COL_LGREY, LV_TEXT_ALIGN_LEFT, 30, y + 42, 0, label);
     void *dm = (void *)(intptr_t)(key << 1), *dp = (void *)(intptr_t)((key << 1) | 1);
-    d_minus[key] = ui_btn(p, bx, y, 68, 62, UI_FONT_30, "â", UI_BTN_DIM, d_step_cb, dm);
+    d_minus[key] = ui_btn(p, bx, y, 68, 62, UI_FONT_30, "–", UI_BTN_DIM, d_step_cb, dm);
     d_plus[key] = ui_btn(p, bx + 252, y, 68, 62, UI_FONT_30, "+", UI_BTN_DIM, d_step_cb, dp);
     lv_obj_add_event_cb(d_minus[key], d_step_cb, LV_EVENT_LONG_PRESSED_REPEAT, dm);
     lv_obj_add_event_cb(d_plus[key], d_step_cb, LV_EVENT_LONG_PRESSED_REPEAT, dp);
@@ -489,7 +489,7 @@ static void net_update(const app_snapshot_t *s)
     snprintf(b, sizeof b, "%d / %d", s->cfg.plug_count, PS_MAX_PLUGS);
     ui_set_text(n_val[3], b);
     if (s->cfg.disp.night) {
-        snprintf(b, sizeof b, "%02u:%02uâ%02u:%02u", (unsigned)(s->cfg.disp.off_min / 60),
+        snprintf(b, sizeof b, "%02u:%02u–%02u:%02u", (unsigned)(s->cfg.disp.off_min / 60),
                  (unsigned)(s->cfg.disp.off_min % 60), (unsigned)(s->cfg.disp.on_min / 60),
                  (unsigned)(s->cfg.disp.on_min % 60));
         ui_set_text(n_val[4], b);

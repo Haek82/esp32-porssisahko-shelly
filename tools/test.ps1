@@ -47,7 +47,10 @@ if ($LASTEXITCODE -ne 0) {
 # of a-umlaut shown as two cp1252 characters) appears as garbage on the panel. Generated font files are
 # skipped (their header comment lists glyph ranges). Keep this script ASCII-only: Windows PowerShell
 # 5.1 reads .ps1 files without a BOM as ANSI.
-$mojibake = [regex]'\u00C3[\u00A4\u00B6\u201E\u2013\u00A5\u2026]|\u00E2\u20AC'
+# Matches a UTF-8 lead byte shown as a Latin-1 letter followed by a continuation byte shown as a
+# Latin-1 symbol or C1 control character (e.g. U+00C3 U+00A4), plus the common cp1252 form of
+# "a-circumflex euro" that starts a double-encoded dash/quote.
+$mojibake = [regex]'[\u00C2-\u00F4][\u0080-\u00BF]|\u00E2\u20AC'
 $bad = Get-ChildItem -Path (Join-Path $repo 'components'), (Join-Path $repo 'main') -Recurse -File -Include *.c, *.h, *.html |
     Where-Object { $_.FullName -notlike '*\fonts\*' } |
     Where-Object { $mojibake.IsMatch([System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8)) }
